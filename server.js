@@ -22,6 +22,7 @@ const configuredTimeZone = (process.env.APP_TIME_ZONE || "")
 let APP_TIME_ZONE = configuredTimeZone || DEFAULT_TIME_ZONE;
 const STATIC_DIRECTORY = path.join(__dirname, "wwwroot");
 const PHOTO_BUCKET = "attendance-photos";
+const ADMIN_PERMISSIONS = ["view_reports", "manage_settings", "correct_attendance"];
 const app = express();
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -200,8 +201,25 @@ function publicPerson(row) {
 }
 
 async function hasAdmin() {
-  const result = await getSupabase().from("admins").select("id").eq("id", 1).maybeSingle();
+  const result = await getSupabase().from("admin_users").select("id").limit(1).maybeSingle();
   return Boolean(unwrap(result));
+}
+
+function publicAdminUser(row) {
+  return {
+    id: row.id,
+    username: row.username,
+    role: row.role,
+    permissions: row.role === "master" ? [...ADMIN_PERMISSIONS] : row.permissions_json,
+    createdAt: row.created_at
+  };
+}
+
+function validatePermissions(value) {
+  return Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(permission => ADMIN_PERMISSIONS.includes(permission)) &&
+    new Set(value).size === value.length;
 }
 
 function hasValidImageSignature(bytes, contentType) {
@@ -264,22 +282,23 @@ async function adminUser(request) {
   } catch {
     return null;
   }
-  if (!session || typeof session.username !== "string" ||
+  if (!session || typeof session.userId !== "string" ||
       !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now()) return null;
 
-  const admin = unwrap(await getSupabase().from("admins")
-    .select("username,password_hash")
-    .eq("id", 1)
+  const admin = unwrap(await getSupabase().from("admin_users")
+    .select("id,username,password_hash,role,permissions_json,created_at")
+    .eq("id", session.userId)
     .maybeSingle());
   if (!admin || admin.username.toLowerCase() !== session.username.toLowerCase() ||
       admin.password_hash !== session.passwordHash) return null;
-  return admin.username;
+  return admin;
 }
 
-function setAdminCookie(request, response, username, passwordHash) {
+function setAdminCookie(request, response, adminUser) {
   const payload = Buffer.from(JSON.stringify({
-    username,
-    passwordHash,
+    userId: adminUser.id,
+    username: adminUser.username,
+    passwordHash: adminUser.password_hash,
     expiresAt: Date.now() + SESSION_DURATION_SECONDS * 1000
   })).toString("base64url");
   const value = `${payload}.${signPayload(payload)}`;
@@ -300,13 +319,36 @@ function clearAdminCookie(request, response) {
 
 async function requireAdmin(request, response, next) {
   try {
-    const username = await adminUser(request);
-    if (!username) return sendError(response, 401, "Silakan masuk sebagai admin.");
-    request.adminUsername = username;
+    const user = await adminUser(request);
+    if (!user) return sendError(response, 401, "Silakan masuk sebagai admin.");
+    request.adminUser = user;
+    request.adminUsername = user.username;
+    request.adminRole = user.role;
+    request.adminPermissions = user.role === "master" ? ADMIN_PERMISSIONS : user.permissions_json;
     return next();
   } catch (error) {
     return next(error);
   }
+}
+
+function requirePermission(permission) {
+  return (request, response, next) => {
+    if (request.adminRole === "master" || request.adminPermissions.includes(permission)) return next();
+    return sendError(response, 403, "Akun Anda tidak memiliki izin untuk tindakan ini.");
+  };
+}
+
+function requireAnyPermission(...permissions) {
+  return (request, response, next) => {
+    if (request.adminRole === "master" ||
+        permissions.some(permission => request.adminPermissions.includes(permission))) return next();
+    return sendError(response, 403, "Akun Anda tidak memiliki izin untuk tindakan ini.");
+  };
+}
+
+function requireMaster(request, response, next) {
+  if (request.adminRole === "master") return next();
+  return sendError(response, 403, "Tindakan ini hanya dapat dilakukan oleh user master.");
 }
 
 function limitAttendanceRequest(request, response, next) {
@@ -331,44 +373,56 @@ async function limitAdminAuthentication(request, response, next) {
   }
 }
 
-async function dashboardData() {
+async function dashboardData({ includeReports, includeSettings, includeCorrection }) {
   const today = localDate();
   const firstDay = dateOffset(today, -6);
   const database = getSupabase();
-  const [totalResult, todayResult, weekResult, dailyRows, fieldsRows, peopleRows, schedulesRows, rules] = await Promise.all([
-    database.from("attendance").select("id", { count: "exact", head: true }),
-    database.from("attendance").select("id", { count: "exact", head: true }).eq("created_local_date", today),
-    database.from("attendance").select("id", { count: "exact", head: true }).gte("created_local_date", firstDay).lte("created_local_date", today),
-    fetchAllRows(() => database.from("attendance").select("created_local_date").gte("created_local_date", firstDay).lte("created_local_date", today).order("created_local_date")),
-    database.from("custom_fields").select("id,label,type,options_json,required").order("id"),
+  const [reportData, fieldsRows, peopleRows, schedulesRows, rules] = await Promise.all([
+    includeReports ? Promise.all([
+      database.from("attendance").select("id", { count: "exact", head: true }),
+      database.from("attendance").select("id", { count: "exact", head: true }).eq("created_local_date", today),
+      database.from("attendance").select("id", { count: "exact", head: true }).gte("created_local_date", firstDay).lte("created_local_date", today),
+      fetchAllRows(() => database.from("attendance").select("created_local_date").gte("created_local_date", firstDay).lte("created_local_date", today).order("created_local_date"))
+    ]) : null,
+    includeSettings
+      ? database.from("custom_fields").select("id,label,type,options_json,required").order("id")
+      : null,
     database.from("people").select("id,name").order("name"),
-    getAttendanceSchedules(),
-    getAttendanceRules()
+    includeSettings || includeCorrection ? getAttendanceSchedules() : [],
+    includeSettings ? getAttendanceRules() : null
   ]);
-  const dailyCountsMap = new Map();
-  for (const row of dailyRows) {
-    dailyCountsMap.set(row.created_local_date, (dailyCountsMap.get(row.created_local_date) ?? 0) + 1);
-  }
-  const dailyCounts = Array.from({ length: 7 }, (_, offset) => {
-    const date = dateOffset(firstDay, offset);
-    return { date, count: dailyCountsMap.get(date) ?? 0 };
-  });
-  const fields = unwrap(fieldsRows).map(publicField);
-  const schedules = schedulesRows.map(publicSchedule);
 
-  return {
+  const result = {
     today,
-    stats: {
-      total: totalResult.count ?? 0,
-      today: todayResult.count ?? 0,
-      lastSevenDays: weekResult.count ?? 0
-    },
-    dailyCounts,
-    rules,
-    people: unwrap(peopleRows).map(publicPerson),
-    schedules,
-    fields
+    people: unwrap(peopleRows).map(publicPerson)
   };
+  if (includeReports) {
+    const [totalQuery, todayQuery, weekQuery, dailyRows] = reportData;
+    if (totalQuery.error) throw totalQuery.error;
+    if (todayQuery.error) throw todayQuery.error;
+    if (weekQuery.error) throw weekQuery.error;
+    const dailyCountsMap = new Map();
+    for (const row of dailyRows) {
+      dailyCountsMap.set(row.created_local_date, (dailyCountsMap.get(row.created_local_date) ?? 0) + 1);
+    }
+    result.stats = {
+      total: totalQuery.count ?? 0,
+      today: todayQuery.count ?? 0,
+      lastSevenDays: weekQuery.count ?? 0
+    };
+    result.dailyCounts = Array.from({ length: 7 }, (_, offset) => {
+      const date = dateOffset(firstDay, offset);
+      return { date, count: dailyCountsMap.get(date) ?? 0 };
+    });
+  }
+  if (includeSettings) {
+    result.fields = unwrap(fieldsRows).map(publicField);
+    result.rules = rules;
+  }
+  if (includeSettings || includeCorrection) {
+    result.schedules = schedulesRows.map(publicSchedule);
+  }
+  return result;
 }
 
 async function monthlyAttendanceSummary(month) {
@@ -697,31 +751,34 @@ app.post("/api/admin/setup", limitAdminAuthentication, async (request, response)
   const username = request.body.username.trim();
   const salt = crypto.randomBytes(16);
   const passwordHash = await derivePasswordHash(request.body.password, salt);
-  const inserted = await getSupabase().from("admins").insert({
-    id: 1,
+  const inserted = await getSupabase().from("admin_users").insert({
     username,
     salt: salt.toString("hex"),
     password_hash: passwordHash.toString("hex"),
-    password_scheme: "scrypt"
-  });
+    password_scheme: "scrypt",
+    role: "master",
+    permissions_json: []
+  }).select("id,username,password_hash,role,permissions_json,created_at").single();
   if (inserted.error?.code === "23505") return sendError(response, 409, "Akun admin sudah dibuat atau username sudah digunakan.");
   unwrap(inserted);
-  setAdminCookie(request, response, username, passwordHash.toString("hex"));
+  setAdminCookie(request, response, inserted.data);
   return response.json({ message: "Akun admin berhasil dibuat." });
 });
 
 app.post("/api/admin/login", limitAdminAuthentication, async (request, response) => {
   const username = typeof request.body?.username === "string" ? request.body.username.trim() : "";
   const password = typeof request.body?.password === "string" ? request.body.password : "";
-  const admins = unwrap(await getSupabase().from("admins").select("username,salt,password_hash,password_scheme"));
-  const admin = admins.find(candidate => candidate.username.toLowerCase() === username.toLowerCase());
+  const admins = unwrap(await getSupabase().rpc("get_admin_user_by_username", {
+    p_username: username.toLowerCase()
+  }));
+  const admin = admins[0];
   if (!admin || password.length > 200) return response.status(401).json({ error: "Username atau kata sandi salah." });
   const passwordHash = await verifyPasswordHash(password, Buffer.from(admin.salt, "hex"), admin.password_scheme);
   const expectedHash = Buffer.from(admin.password_hash, "hex");
   if (passwordHash.length !== expectedHash.length || !crypto.timingSafeEqual(passwordHash, expectedHash)) {
     return response.status(401).json({ error: "Username atau kata sandi salah." });
   }
-  setAdminCookie(request, response, admin.username, admin.password_hash);
+  setAdminCookie(request, response, admin);
   return response.json({ message: "Berhasil masuk." });
 });
 
@@ -733,9 +790,93 @@ admin.post("/logout", (request, response) => {
   return response.json({ message: "Anda telah keluar." });
 });
 
-admin.get("/data", async (_request, response) => response.json(await dashboardData()));
+admin.get("/data", requireAnyPermission("view_reports", "manage_settings", "correct_attendance"), async (request, response) => {
+  const canViewReports = request.adminRole === "master" || request.adminPermissions.includes("view_reports");
+  const canManageSettings = request.adminRole === "master" || request.adminPermissions.includes("manage_settings");
+  const canCorrectAttendance = request.adminRole === "master" || request.adminPermissions.includes("correct_attendance");
+  const data = await dashboardData({
+    includeReports: canViewReports,
+    includeSettings: canManageSettings,
+    includeCorrection: canCorrectAttendance
+  });
+  data.currentUser = publicAdminUser(request.adminUser);
+  if (request.adminRole === "master") {
+    const users = unwrap(await getSupabase().from("admin_users")
+      .select("id,username,role,permissions_json,created_at")
+      .order("created_at"));
+    data.users = users.map(publicAdminUser);
+  }
+  return response.json(data);
+});
 
-admin.get("/records", async (request, response) => {
+admin.get("/users", requireMaster, async (_request, response) => {
+  const users = unwrap(await getSupabase().from("admin_users")
+    .select("id,username,role,permissions_json,created_at")
+    .order("created_at"));
+  return response.json({ users: users.map(publicAdminUser) });
+});
+
+admin.post("/users", requireMaster, async (request, response) => {
+  const validation = validateCredentials(request.body?.username, request.body?.password);
+  if (validation) return sendError(response, 400, validation);
+  const permissions = request.body?.permissions;
+  if (!validatePermissions(permissions)) return sendError(response, 400, "Pilih minimal satu izin yang valid untuk user.");
+
+  const salt = crypto.randomBytes(16);
+  const passwordHash = await derivePasswordHash(request.body.password, salt);
+  const inserted = await getSupabase().from("admin_users").insert({
+    username: request.body.username.trim(),
+    salt: salt.toString("hex"),
+    password_hash: passwordHash.toString("hex"),
+    password_scheme: "scrypt",
+    role: "user",
+    permissions_json: permissions
+  }).select("id,username,role,permissions_json,created_at").single();
+  if (inserted.error?.code === "23505") return sendError(response, 409, "Username tersebut sudah digunakan.");
+  unwrap(inserted);
+  return response.json({ message: "User berhasil ditambahkan.", user: publicAdminUser(inserted.data) });
+});
+
+admin.put("/users/:id", requireMaster, async (request, response) => {
+  const permissions = request.body?.permissions;
+  if (!validatePermissions(permissions)) return sendError(response, 400, "Pilih minimal satu izin yang valid untuk user.");
+  const updated = await getSupabase().from("admin_users")
+    .update({ permissions_json: permissions })
+    .eq("id", request.params.id)
+    .eq("role", "user")
+    .select("id,username,role,permissions_json,created_at");
+  const users = unwrap(updated);
+  if (!users.length) return sendError(response, 404, "User tidak ditemukan atau merupakan user master.");
+  return response.json({ message: "Izin user berhasil diperbarui.", user: publicAdminUser(users[0]) });
+});
+
+admin.post("/users/:id/password", requireMaster, async (request, response) => {
+  const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
+  if (newPassword.length < 12 || newPassword.length > 200) {
+    return sendError(response, 400, "Kata sandi harus terdiri dari 12–200 karakter.");
+  }
+  const salt = crypto.randomBytes(16);
+  const passwordHash = await derivePasswordHash(newPassword, salt);
+  const updated = await getSupabase().from("admin_users").update({
+    salt: salt.toString("hex"),
+    password_hash: passwordHash.toString("hex"),
+    password_scheme: "scrypt"
+  }).eq("id", request.params.id).eq("role", "user").select("id");
+  const users = unwrap(updated);
+  if (!users.length) return sendError(response, 404, "User tidak ditemukan atau merupakan user master.");
+  return response.json({ message: "Password user berhasil diubah. Sesi user tersebut akan berakhir." });
+});
+
+admin.delete("/users/:id", requireMaster, async (request, response) => {
+  const deleted = await getSupabase().from("admin_users").delete()
+    .eq("id", request.params.id)
+    .eq("role", "user")
+    .select("id");
+  if (!unwrap(deleted).length) return sendError(response, 404, "User tidak ditemukan atau merupakan user master.");
+  return response.json({ message: "User berhasil dihapus. Sesi user tersebut akan berakhir." });
+});
+
+admin.get("/records", requireAnyPermission("view_reports", "correct_attendance"), async (request, response) => {
   const offset = request.query.offset === undefined ? 0 : Number(request.query.offset);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) {
     return sendError(response, 400, "Posisi riwayat tidak valid.");
@@ -796,7 +937,7 @@ admin.get("/records", async (request, response) => {
   return response.json({ records, hasMore: result.length > pageSize });
 });
 
-admin.get("/records/:id/corrections", async (request, response) => {
+admin.get("/records/:id/corrections", requirePermission("correct_attendance"), async (request, response) => {
   const recordId = Number(request.params.id);
   if (!Number.isSafeInteger(recordId) || recordId < 1) return sendError(response, 404, "Catatan absensi tidak ditemukan.");
   const entries = await fetchAllRows(() => getSupabase().from("attendance_correction_audit")
@@ -806,7 +947,7 @@ admin.get("/records/:id/corrections", async (request, response) => {
   return response.json({ corrections: entries });
 });
 
-admin.put("/records/:id", async (request, response) => {
+admin.put("/records/:id", requirePermission("correct_attendance"), async (request, response) => {
   const recordId = Number(request.params.id);
   if (!Number.isSafeInteger(recordId) || recordId < 1) return sendError(response, 404, "Catatan absensi tidak ditemukan.");
   const { attendanceType, createdAt, note, reason, scheduleId } = request.body ?? {};
@@ -849,11 +990,11 @@ admin.put("/records/:id", async (request, response) => {
   return response.json({ message: "Koreksi absensi berhasil disimpan dan dicatat pada log audit." });
 });
 
-admin.get("/schedules", async (_request, response) => {
+admin.get("/schedules", requireAnyPermission("view_reports", "manage_settings", "correct_attendance"), async (_request, response) => {
   return response.json({ schedules: (await getAttendanceSchedules()).map(publicSchedule) });
 });
 
-admin.get("/summary", async (request, response) => {
+admin.get("/summary", requirePermission("view_reports"), async (request, response) => {
   const month = request.query.month;
   const currentMonth = localDate().slice(0, 7);
   if (typeof month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
@@ -863,7 +1004,7 @@ admin.get("/summary", async (request, response) => {
   return response.json(await monthlyAttendanceSummary(month));
 });
 
-admin.post("/rules", async (request, response) => {
+admin.post("/rules", requirePermission("manage_settings"), async (request, response) => {
   const { toleranceMinutes, lateLimitMinutes, earlyLimitMinutes, lateDepartureLimitMinutes } = request.body ?? {};
   if (!Number.isInteger(toleranceMinutes) || toleranceMinutes < 0 || toleranceMinutes > 180) {
     return sendError(response, 400, "Toleransi keterlambatan harus antara 0 dan 180 menit.");
@@ -888,7 +1029,7 @@ admin.post("/rules", async (request, response) => {
   return response.json({ message: "Aturan absensi berhasil disimpan.", rules: await getAttendanceRules() });
 });
 
-admin.put("/schedules/:id", async (request, response) => {
+admin.put("/schedules/:id", requirePermission("manage_settings"), async (request, response) => {
   const label = typeof request.body?.label === "string" ? request.body.label.trim() : "";
   const { startTime, endTime } = request.body ?? {};
   if (!label || label.length > 60) {
@@ -917,7 +1058,7 @@ admin.put("/schedules/:id", async (request, response) => {
   });
 });
 
-admin.post("/schedules", async (request, response) => {
+admin.post("/schedules", requirePermission("manage_settings"), async (request, response) => {
   const label = typeof request.body?.label === "string" ? request.body.label.trim() : "";
   const { startTime, endTime } = request.body ?? {};
   if (!label || label.length > 60) {
@@ -945,7 +1086,7 @@ admin.post("/schedules", async (request, response) => {
   });
 });
 
-admin.delete("/schedules/:id", async (request, response) => {
+admin.delete("/schedules/:id", requirePermission("manage_settings"), async (request, response) => {
   const database = getSupabase();
   const schedule = unwrap(await database.from("attendance_schedules")
     .select("id,label")
@@ -972,7 +1113,7 @@ admin.delete("/schedules/:id", async (request, response) => {
   return response.json({ message: `Kategori ${schedule.label} berhasil dihapus.` });
 });
 
-admin.post("/people", async (request, response) => {
+admin.post("/people", requirePermission("manage_settings"), async (request, response) => {
   const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
   if (name.length === 0 || name.length > 80) {
     return sendError(response, 400, "Nama wajib diisi (maksimal 80 karakter).");
@@ -990,7 +1131,7 @@ admin.post("/people", async (request, response) => {
   return response.json({ message: "Nama berhasil ditambahkan." });
 });
 
-admin.delete("/people/:id", async (request, response) => {
+admin.delete("/people/:id", requirePermission("manage_settings"), async (request, response) => {
   const id = Number.parseInt(request.params.id, 10);
   if (!Number.isSafeInteger(id) || id < 1) return sendError(response, 404, "Nama tidak ditemukan.");
   const deleted = unwrap(await getSupabase().from("people").delete().eq("id", id).select("id"));
@@ -998,7 +1139,7 @@ admin.delete("/people/:id", async (request, response) => {
   return response.json({ message: "Nama berhasil dihapus." });
 });
 
-admin.post("/fields", async (request, response) => {
+admin.post("/fields", requirePermission("manage_settings"), async (request, response) => {
   const label = typeof request.body?.label === "string" ? request.body.label.trim() : "";
   const type = typeof request.body?.type === "string" ? request.body.type.trim().toLowerCase() : "";
   const required = request.body?.required === true;
@@ -1032,7 +1173,7 @@ admin.post("/fields", async (request, response) => {
   return response.json({ message: "Kolom berhasil ditambahkan." });
 });
 
-admin.delete("/fields/:id", async (request, response) => {
+admin.delete("/fields/:id", requirePermission("manage_settings"), async (request, response) => {
   const id = Number.parseInt(request.params.id, 10);
   if (!Number.isSafeInteger(id) || id < 1) return sendError(response, 404, "Kolom tidak ditemukan.");
   const deleted = unwrap(await getSupabase().from("custom_fields").delete().eq("id", id).select("id"));
@@ -1040,15 +1181,15 @@ admin.delete("/fields/:id", async (request, response) => {
   return response.json({ message: "Kolom berhasil dihapus." });
 });
 
-admin.post("/password", async (request, response) => {
+admin.post("/password", requireMaster, async (request, response) => {
   const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
   const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
   if (newPassword.length < 12 || newPassword.length > 200) {
     return sendError(response, 400, "Kata sandi baru harus terdiri dari minimal 12 karakter.");
   }
-  const adminRow = unwrap(await getSupabase().from("admins")
+  const adminRow = unwrap(await getSupabase().from("admin_users")
     .select("username,salt,password_hash,password_scheme")
-    .eq("id", 1)
+    .eq("id", request.adminUser.id)
     .maybeSingle());
   if (!adminRow || adminRow.username.toLowerCase() !== request.adminUsername.toLowerCase()) {
     return sendError(response, 400, "Kata sandi saat ini salah.");
@@ -1061,16 +1202,16 @@ admin.post("/password", async (request, response) => {
 
   const salt = crypto.randomBytes(16);
   const passwordHash = await derivePasswordHash(newPassword, salt);
-  unwrap(await getSupabase().from("admins").update({
+  unwrap(await getSupabase().from("admin_users").update({
     salt: salt.toString("hex"),
     password_hash: passwordHash.toString("hex"),
     password_scheme: "scrypt"
-  }).eq("id", 1));
+  }).eq("id", request.adminUser.id));
   clearAdminCookie(request, response);
   return response.json({ message: "Kata sandi berhasil diperbarui. Silakan masuk kembali." });
 });
 
-admin.get("/attendance/:id/photo", async (request, response) => {
+admin.get("/attendance/:id/photo", requireAnyPermission("view_reports", "correct_attendance"), async (request, response) => {
   const id = Number.parseInt(request.params.id, 10);
   if (!Number.isSafeInteger(id) || id < 1) return response.sendStatus(404);
   const record = unwrap(await getSupabase().from("attendance")

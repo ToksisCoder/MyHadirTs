@@ -163,7 +163,9 @@ function renderAuth(configured) {
         <label class="field-label" for="admin-username">Username</label>
         <input id="admin-username" name="username" autocomplete="username" minlength="3" maxlength="40" required>
         <label class="field-label" for="admin-password">${configured ? "Kata sandi" : "Buat kata sandi"}</label>
-        <input id="admin-password" name="password" type="password" autocomplete="${configured ? "current-password" : "new-password"}" ${configured ? "" : 'minlength="12"'} required>
+        <div class="password-input-wrap"><input id="admin-password" name="password" type="password" autocomplete="${configured ? "current-password" : "new-password"}" ${configured ? "" : 'minlength="12"'} required>
+          <button class="password-toggle" data-password-toggle="admin-password" type="button" aria-pressed="false">Lihat</button>
+        </div>
         ${configured ? "" : '<p class="form-hint">Gunakan minimal 12 karakter. Simpan dengan aman; akun ini tidak memiliki fitur pemulihan otomatis.</p>'}
         <button class="button button-primary" type="submit">${configured ? "Masuk ke panel" : "Buat akun admin"} <span aria-hidden="true">→</span></button>
         <div class="auth-error" id="auth-error" role="alert"></div>
@@ -218,7 +220,10 @@ function renderRecord(record) {
     ? `<a class="photo-link" href="/api/admin/attendance/${record.id}/photo" target="_blank" rel="noopener">Lihat foto ↗</a>`
     : `<span class="muted-cell">—</span>`;
   const attendanceType = record.type === "pulang" ? "Pulang" : "Datang";
-  const correctionButton = `<button class="record-correction-button" type="button" data-correct-record="${record.id}" data-type="${record.type}" data-schedule-id="${escapeHtml(record.scheduleId)}" data-schedule-label="${escapeHtml(record.scheduleLabel)}" data-schedule-start="${escapeHtml(record.scheduleStartTime)}" data-schedule-end="${escapeHtml(record.scheduleEndTime)}" data-created-at="${escapeHtml(record.createdAt)}" data-note="${escapeHtml(record.note)}" data-name="${escapeHtml(record.name)}">Koreksi</button>`;
+  const correctionButton = adminData.currentUser.role === "master" ||
+      adminData.currentUser.permissions.includes("correct_attendance")
+    ? `<button class="record-correction-button" type="button" data-correct-record="${record.id}" data-type="${record.type}" data-schedule-id="${escapeHtml(record.scheduleId)}" data-schedule-label="${escapeHtml(record.scheduleLabel)}" data-schedule-start="${escapeHtml(record.scheduleStartTime)}" data-schedule-end="${escapeHtml(record.scheduleEndTime)}" data-created-at="${escapeHtml(record.createdAt)}" data-note="${escapeHtml(record.note)}" data-name="${escapeHtml(record.name)}">Koreksi</button>`
+    : "";
   return `<tr>
     <td><span class="record-date">${escapeHtml(formatDate(record.createdAt))}</span><span class="record-time">${escapeHtml(formatTime(record.createdAt))}</span></td>
     <td><strong class="record-name record-name--${escapeHtml(record.status.color)}">${escapeHtml(record.name)}</strong><span class="record-type record-type--${escapeHtml(record.status.color)}">${attendanceType} · ${escapeHtml(record.status.label)}</span><span class="record-schedule">${escapeHtml(record.scheduleLabel)} (${escapeHtml(record.scheduleStartTime)}–${escapeHtml(record.scheduleEndTime)})</span>${correctionButton}</td>
@@ -261,6 +266,54 @@ function renderDashboard(data) {
   const fieldTypes = { text: "Teks", number: "Angka", date: "Tanggal", select: "Pilihan", checkbox: "Centang" };
   const currentMonth = data.today.slice(0, 7);
   const rules = data.rules;
+  const currentUser = data.currentUser;
+  const isMaster = currentUser.role === "master";
+  const canViewReports = currentUser.permissions.includes("view_reports");
+  const canManageSettings = isMaster || currentUser.permissions.includes("manage_settings");
+  const canCorrectAttendance = isMaster || currentUser.permissions.includes("correct_attendance");
+  const canOpenAnalysis = canViewReports || canCorrectAttendance;
+  const userPermissions = [
+    ["view_reports", "Melihat dashboard, riwayat, dan rekap"],
+    ["manage_settings", "Mengelola karyawan, formulir, jadwal, dan aturan absensi"],
+    ["correct_attendance", "Mengoreksi catatan absensi"]
+  ];
+  const usersMarkup = isMaster ? `
+    <section class="panel-card settings-card admin-users-card">
+      <div class="panel-title"><div><span class="step-label">AKSES PENGGUNA</span><h2>Kelola user admin</h2></div><span class="settings-count">${data.users.length} user</span></div>
+      <p class="settings-description">User baru secara default mendapat semua izin. Hanya master dapat menambah user, mengatur izin, dan mengganti password user.</p>
+      <form id="add-admin-user-form" class="admin-user-create-form">
+        <label class="field-label" for="new-admin-username">Username</label>
+        <input id="new-admin-username" name="username" minlength="3" maxlength="40" autocomplete="off" required>
+        <label class="field-label" for="new-admin-password">Password awal (minimal 12 karakter)</label>
+        <input id="new-admin-password" name="password" type="password" minlength="12" maxlength="200" autocomplete="new-password" required>
+        <fieldset class="permission-options"><legend>Izin awal user</legend>
+          <label><input type="checkbox" name="permissions" value="view_reports" checked> Melihat dashboard, riwayat, dan rekap</label>
+          <label><input type="checkbox" name="permissions" value="manage_settings" checked> Mengelola karyawan, formulir, jadwal, dan aturan</label>
+          <label><input type="checkbox" name="permissions" value="correct_attendance" checked> Mengoreksi absensi</label>
+        </fieldset>
+        <button class="button button-primary" type="submit">Tambah user</button>
+      </form>
+      <div class="admin-user-list">${data.users.map(user => user.role === "master" ? `
+        <article class="admin-user-row">
+          <div class="admin-user-heading"><strong>${escapeHtml(user.username)}</strong><span class="admin-role-badge">Master</span><span class="settings-count">Semua izin</span></div>
+          <p class="form-hint">Akun utama dengan akses penuh.</p>
+        </article>` : `
+        <article class="admin-user-row">
+          <div class="admin-user-heading"><strong>${escapeHtml(user.username)}</strong><span class="admin-role-badge">User</span></div>
+          <form class="user-permissions-form" data-user-id="${escapeHtml(user.id)}">
+            <fieldset class="permission-options"><legend>Izin user</legend>
+              ${userPermissions.map(([permission, label]) => `<label><input type="checkbox" name="permissions" value="${permission}"${user.permissions.includes(permission) ? " checked" : ""}> ${label}</label>`).join("")}
+            </fieldset>
+            <button class="button button-secondary" type="submit">Simpan izin</button>
+          </form>
+          <form class="user-reset-password-form" data-user-id="${escapeHtml(user.id)}">
+            <label class="field-label" for="reset-password-${escapeHtml(user.id)}">Password baru (minimal 12 karakter)</label>
+            <input id="reset-password-${escapeHtml(user.id)}" name="newPassword" type="password" minlength="12" maxlength="200" autocomplete="new-password" required>
+            <button class="button button-secondary" type="submit">Ganti password</button>
+            <button class="button button-quiet user-delete-button" data-delete-admin-user="${escapeHtml(user.id)}" type="button">Hapus user</button>
+          </form>
+        </article>`).join("")}</div>
+    </section>` : "";
   $("#admin-dashboard").innerHTML = `
     <div class="admin-heading">
       <div>
@@ -271,11 +324,11 @@ function renderDashboard(data) {
       <button class="button button-quiet" id="logout-button" type="button">Keluar <span aria-hidden="true">↗</span></button>
     </div>
     <div class="admin-tabs" role="tablist">
-      <button class="admin-tab active" data-admin-tab="analysis" type="button">Analisis</button>
-      <button class="admin-tab" data-admin-tab="settings" type="button">Pengaturan formulir</button>
+      ${canOpenAnalysis ? '<button class="admin-tab active" data-admin-tab="analysis" type="button">Analisis &amp; riwayat</button>' : ""}
+      ${canManageSettings ? `<button class="admin-tab${canOpenAnalysis ? "" : " active"}" data-admin-tab="settings" type="button">Pengaturan formulir</button>` : ""}
     </div>
     <section id="analysis-panel" class="admin-panel">
-      <div class="stats-grid">
+      ${canViewReports ? `<div class="stats-grid">
         <article class="stat-card"><span>Total absensi</span><strong>${data.stats.total.toLocaleString("id-ID")}</strong><small>Semua waktu</small></article>
         <article class="stat-card stat-highlight"><span>Hari ini</span><strong>${data.stats.today.toLocaleString("id-ID")}</strong><small>Absensi masuk hari ini</small></article>
         <article class="stat-card"><span>7 hari terakhir</span><strong>${data.stats.lastSevenDays.toLocaleString("id-ID")}</strong><small>Termasuk hari ini</small></article>
@@ -288,8 +341,8 @@ function renderDashboard(data) {
         <section class="panel-card quick-info">
           <span class="step-label">FORMULIR AKTIF</span>
           <strong>${data.people.length} <span>nama</span></strong>
-          <p>${data.fields.length} kolom tambahan tersedia di formulir absensi.</p>
-          <button class="text-button" data-admin-tab="settings" type="button">Kelola formulir <span aria-hidden="true">→</span></button>
+          <p>${canManageSettings ? `${data.fields.length} kolom tambahan tersedia di formulir absensi.` : "Laporan kehadiran sesuai izin akun ini."}</p>
+          ${canManageSettings ? '<button class="text-button" data-admin-tab="settings" type="button">Kelola formulir <span aria-hidden="true">→</span></button>' : ""}
         </section>
       </div>
       <section class="panel-card monthly-report-card">
@@ -299,8 +352,8 @@ function renderDashboard(data) {
         </div>
         <p id="monthly-report-note" class="settings-description">Ringkasan keterlambatan, kedatangan awal, pulang terlambat, dan hari tanpa kehadiran.</p>
         <div id="monthly-report-content" class="table-scroll"><p class="empty-cell">Memuat rekap bulanan…</p></div>
-      </section>
-      <section class="panel-card records-card">
+      </section>` : ""}
+      ${canViewReports || canCorrectAttendance ? `<section class="panel-card records-card">
         <div class="panel-title records-title"><div><span class="step-label">AKTIVITAS TERBARU</span><h2>Riwayat absensi</h2></div><span id="records-count" class="records-count">Belum dimuat</span></div>
         <div class="records-filters">
           <label class="records-filter-label" for="records-person-filter">Nama karyawan
@@ -316,7 +369,7 @@ function renderDashboard(data) {
           <span class="records-legend-title">Warna status:</span>
           <span class="records-legend-item"><i class="records-legend-swatch record-status--ontime"></i>Tepat waktu</span>
           <span class="records-legend-item"><i class="records-legend-swatch record-status--early"></i>Nilai plus (lebih awal dari ambang)</span>
-          <span class="records-legend-item"><i class="records-legend-swatch record-status--late"></i>Terlambat / pulang terlambat (&gt;${rules.lateDepartureLimitMinutes} menit setelah jadwal)</span>
+          <span class="records-legend-item"><i class="records-legend-swatch record-status--late"></i>Terlambat / pulang terlambat</span>
           <span class="records-legend-item"><i class="records-legend-swatch record-status--absent"></i>Tidak masuk (melewati batas terlambat)</span>
         </div>
         <div class="records-controls">
@@ -326,7 +379,7 @@ function renderDashboard(data) {
         <div class="table-scroll"><table><thead><tr><th>Waktu</th><th>Nama / jenis</th><th>Keterangan &amp; kolom</th><th>Foto</th></tr></thead>
           <tbody id="records-table-body"><tr><td colspan="4" class="empty-cell">Klik “Muat riwayat” untuk menampilkan catatan.</td></tr></tbody>
         </table></div>
-        <section id="correction-panel" class="correction-panel hidden" aria-labelledby="correction-title">
+        ${canCorrectAttendance ? `<section id="correction-panel" class="correction-panel hidden" aria-labelledby="correction-title">
           <div class="correction-panel-heading">
             <div><span class="step-label">KOREKSI ADMIN</span><h3 id="correction-title">Koreksi catatan absensi</h3></div>
             <button class="button button-quiet" data-close-correction type="button" aria-label="Tutup koreksi">Tutup</button>
@@ -354,10 +407,10 @@ function renderDashboard(data) {
             <h4>Riwayat perubahan</h4>
             <div id="correction-history-content"><p class="form-hint">Memuat riwayat…</p></div>
           </div>
-        </section>
-      </section>
+        </section>` : ""}
+      </section>` : ""}
     </section>
-    <section id="settings-panel" class="admin-panel hidden">
+    ${canManageSettings ? `<section id="settings-panel" class="admin-panel${canOpenAnalysis ? " hidden" : ""}">
       <div class="settings-grid">
         <section class="panel-card settings-card rules-card">
             <div class="panel-title"><div><span class="step-label">BATAS DATANG &amp; KETERLAMBATAN</span><h2>Aturan absensi</h2></div><span class="settings-count">Berlaku untuk semua jadwal</span></div>
@@ -418,19 +471,25 @@ function renderDashboard(data) {
           </form>
           <ul class="manage-list field-list">${data.fields.length ? data.fields.map(field => `<li><span><strong>${escapeHtml(field.label)}</strong><small>${escapeHtml(fieldTypes[field.type] || field.type)} · ${field.required ? "Wajib diisi" : "Opsional"}${field.type === "select" ? ` · ${field.options.map(escapeHtml).join(", ")}` : ""}</small></span><button class="icon-button" data-delete-field="${field.id}" type="button" aria-label="Hapus kolom ${escapeHtml(field.label)}">×</button></li>`).join("") : '<li class="list-empty">Belum ada kolom tambahan.</li>'}</ul>
         </section>
-        <section class="panel-card settings-card password-card">
+        ${usersMarkup}
+        ${isMaster ? `<section class="panel-card settings-card password-card">
           <div><span class="step-label">KEAMANAN</span><h2>Ubah kata sandi admin</h2><p class="settings-description">Gunakan kata sandi baru minimal 12 karakter.</p></div>
           <form id="change-password-form" class="field-builder">
             <label class="field-label" for="current-password">Kata sandi saat ini</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required>
             <label class="field-label" for="new-password">Kata sandi baru</label><input id="new-password" name="newPassword" type="password" minlength="12" autocomplete="new-password" required>
             <button class="button button-secondary" type="submit">Perbarui kata sandi</button>
           </form>
-        </section>
+        </section>` : ""}
       </div>
-    </section>`;
-  $("#field-type").addEventListener("change", event => $("#field-options-wrap").classList.toggle("hidden", event.target.value !== "select"));
-  $("#summary-month").addEventListener("change", event => loadMonthlyReport(event.target.value));
-  loadMonthlyReport(currentMonth);
+    </section>` : ""}`;
+  if (canManageSettings) {
+    $("#field-type").addEventListener("change", event => $("#field-options-wrap").classList.toggle("hidden", event.target.value !== "select"));
+  }
+  if (canViewReports) {
+    $("#summary-month").addEventListener("change", event => loadMonthlyReport(event.target.value));
+    loadMonthlyReport(currentMonth);
+  }
+  setAdminTab(canOpenAnalysis ? "analysis" : "settings");
 }
 
 function formatDate(value) {
@@ -546,13 +605,22 @@ function toLocalDateTimeInput(value) {
 async function refreshDashboard() {
   adminData = await api("/api/admin/data");
   renderDashboard(adminData);
-  setAdminTab("settings");
 }
 
 function setAdminTab(tab) {
-  document.querySelectorAll("#admin-dashboard .admin-tab").forEach(button => button.classList.toggle("active", button.dataset.adminTab === tab));
-  $("#analysis-panel").classList.toggle("hidden", tab !== "analysis");
-  $("#settings-panel").classList.toggle("hidden", tab !== "settings");
+  if (!adminData) return;
+  const permissions = adminData.currentUser.permissions;
+  const canViewReports = permissions.includes("view_reports");
+  const canCorrectAttendance = permissions.includes("correct_attendance");
+  const canManageSettings = adminData.currentUser.role === "master" || permissions.includes("manage_settings");
+  const selectedTab = tab === "analysis" && (canViewReports || canCorrectAttendance)
+    ? "analysis"
+    : tab === "settings" && canManageSettings
+      ? "settings"
+      : canViewReports || canCorrectAttendance ? "analysis" : "settings";
+  document.querySelectorAll("#admin-dashboard .admin-tab").forEach(button => button.classList.toggle("active", button.dataset.adminTab === selectedTab));
+  $("#analysis-panel")?.classList.toggle("hidden", selectedTab !== "analysis");
+  $("#settings-panel")?.classList.toggle("hidden", selectedTab !== "settings");
 }
 
 attendanceNav.addEventListener("click", () => setView("attendance"));
@@ -758,6 +826,16 @@ $("#camera-retake").addEventListener("click", () => {
 });
 
 document.addEventListener("click", async event => {
+  const passwordToggle = event.target.closest("[data-password-toggle]");
+  if (passwordToggle) {
+    const input = document.getElementById(passwordToggle.dataset.passwordToggle);
+    if (!input) return;
+    const showPassword = input.type === "password";
+    input.type = showPassword ? "text" : "password";
+    passwordToggle.textContent = showPassword ? "Sembunyikan" : "Lihat";
+    passwordToggle.setAttribute("aria-pressed", String(showPassword));
+    return;
+  }
   const adminLink = event.target.closest("[data-open-admin]");
   if (adminLink) return setView("admin");
   if (event.target.closest("[data-retry-admin]")) return openAdmin();
@@ -815,18 +893,21 @@ document.addEventListener("click", async event => {
   const removePerson = event.target.closest("[data-delete-person]");
   const removeField = event.target.closest("[data-delete-field]");
   const removeSchedule = event.target.closest("[data-delete-schedule]");
-  if (removePerson || removeField || removeSchedule) {
-    const button = removePerson || removeField || removeSchedule;
+  const removeAdminUser = event.target.closest("[data-delete-admin-user]");
+  if (removePerson || removeField || removeSchedule || removeAdminUser) {
+    const button = removePerson || removeField || removeSchedule || removeAdminUser;
     const isPerson = Boolean(removePerson);
     const isSchedule = Boolean(removeSchedule);
-    const resource = isPerson ? "people" : isSchedule ? "schedules" : "fields";
-    const id = button.dataset[isPerson ? "deletePerson" : isSchedule ? "deleteSchedule" : "deleteField"];
-    const targetName = isPerson ? "nama ini" : isSchedule ? "kategori jadwal ini" : "kolom ini";
-    if (!window.confirm(`Hapus ${targetName} dari pengaturan?${isSchedule ? " Kategori yang sudah dipakai tidak dapat dihapus." : ""}`)) return;
+    const resource = removeAdminUser ? "users" : isPerson ? "people" : isSchedule ? "schedules" : "fields";
+    const id = removeAdminUser
+      ? removeAdminUser.dataset.deleteAdminUser
+      : button.dataset[isPerson ? "deletePerson" : isSchedule ? "deleteSchedule" : "deleteField"];
+    const targetName = removeAdminUser ? "user ini" : isPerson ? "nama ini" : isSchedule ? "kategori jadwal ini" : "kolom ini";
+    if (!window.confirm(`Hapus ${targetName} dari pengaturan?${isSchedule ? " Kategori yang sudah dipakai tidak dapat dihapus." : ""}${removeAdminUser ? " Sesi user akan berakhir." : ""}`)) return;
     try {
       const result = await api(`/api/admin/${resource}/${id}`, { method: "DELETE" });
       await refreshDashboard();
-      await loadForm();
+      if (!removeAdminUser) await loadForm();
       showToast(result.message || (isPerson ? "Nama berhasil dihapus." : "Kolom berhasil dihapus."));
     } catch (error) {
       showToast(error.message, true);
@@ -837,7 +918,44 @@ document.addEventListener("click", async event => {
 
 document.addEventListener("submit", async event => {
   const form = event.target;
-  if (form.id === "correction-form") {
+  if (form.id === "add-admin-user-form") {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    data.permissions = [...form.querySelectorAll('input[name="permissions"]:checked')].map(input => input.value);
+    try {
+      const result = await api("/api/admin/users", { method: "POST", body: JSON.stringify(data) });
+      await refreshDashboard();
+      showToast(result.message);
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  } else if (form.matches(".user-permissions-form")) {
+    event.preventDefault();
+    const permissions = [...form.querySelectorAll('input[name="permissions"]:checked')].map(input => input.value);
+    try {
+      const result = await api(`/api/admin/users/${encodeURIComponent(form.dataset.userId)}`, {
+        method: "PUT",
+        body: JSON.stringify({ permissions })
+      });
+      await refreshDashboard();
+      showToast(result.message);
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  } else if (form.matches(".user-reset-password-form")) {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    try {
+      const result = await api(`/api/admin/users/${encodeURIComponent(form.dataset.userId)}/password`, {
+        method: "POST",
+        body: JSON.stringify(data)
+      });
+      form.reset();
+      showToast(result.message);
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  } else if (form.id === "correction-form") {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form));
     const correctedAt = new Date(data.createdAt);

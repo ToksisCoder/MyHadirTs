@@ -21,7 +21,7 @@ Aplikasi absensi berbasis JavaScript. Frontend statis di-host Netlify, API berja
    - `COOKIE_SECURE`: `true`.
    - `TRUST_PROXY`: `true`.
 3. Deploy ulang setelah mengisi environment variables.
-4. Buka situs, masuk ke tab **Admin**, lalu buat akun admin pertama dengan kata sandi minimal 12 karakter. Buat akun sebelum membagikan tautan absensi.
+   4. Buka situs, masuk ke tab **Admin**, lalu buat akun admin pertama dengan kata sandi minimal 12 karakter. Akun pertama menjadi user master dan satu-satunya master; buat akun ini sebelum membagikan tautan absensi.
 5. Tambahkan nama karyawan dan kolom formulir dari **Pengaturan formulir**.
 
 Database Supabase baru dimulai kosong. Database SQLite lokal di `data/absensi.db` dan kunci sesi lokal tidak dipindahkan maupun dihapus.
@@ -36,8 +36,9 @@ Untuk project Supabase yang sudah memiliki data, **jangan jalankan ulang** [`sup
 4. [`supabase/migrations/20261027_early_arrival_limit.sql`](./supabase/migrations/20261027_early_arrival_limit.sql). Migrasi ini menambahkan batas datang awal yang dapat diatur admin dan bernilai awal 15 menit sebelum jam masuk.
 5. [`supabase/migrations/20261027_attendance_history_filter_index.sql`](./supabase/migrations/20261027_attendance_history_filter_index.sql). Migrasi ini menambahkan indeks untuk mempercepat filter riwayat berdasarkan karyawan dan tanggal.
 6. [`supabase/migrations/20261106_attendance_corrections_and_departure_limit.sql`](./supabase/migrations/20261106_attendance_corrections_and_departure_limit.sql). Migrasi ini menambahkan ambang terlambat pulang (default 15 menit) sekaligus tabel audit dan fungsi atomik koreksi absensi admin.
+7. [`supabase/migrations/20261201_admin_users_and_permissions.sql`](./supabase/migrations/20261201_admin_users_and_permissions.sql). Migrasi ini memindahkan akun admin lama menjadi master dan menambahkan tabel akun user serta izin granular. Setelah migrasi, semua user harus masuk kembali.
 
-Keenam migrasi aman dijalankan ulang.
+Ketujuh migrasi aman dijalankan ulang.
 
 ### Pengembangan lokal
 
@@ -57,6 +58,7 @@ Keenam migrasi aman dijalankan ulang.
 - Foto wajib diambil langsung dari kamera melalui browser; pemilihan berkas galeri tidak tersedia pada formulir. Peserta dapat memilih kamera depan atau belakang jika perangkat mendukungnya. Pratinjau dan foto hasil kamera depan dicerminkan seperti tampilan cermin; kamera belakang tidak dicerminkan. Browser meminta izin kamera dan situs harus dibuka melalui HTTPS (localhost diperbolehkan untuk pengembangan). Batas foto 3,5 MiB agar formulir tetap di bawah batas payload Netlify Functions. Akses kamera membantu mencegah pemilihan foto lama, tetapi tidak membuktikan lokasi pengambilan atau mencegah pemalsuan kamera/perangkat.
 - Setiap absensi wajib memilih shift aktif dan jenis **Datang** atau **Pulang**. Shift yang dipilih pada absensi pertama hari itu dikunci; absensi berikutnya pada tanggal yang sama harus menggunakan shift tersebut. Pada tanggal berikutnya, karyawan bebas memilih shift yang sedang dijalani. Setiap karyawan hanya dapat mengirim satu absensi untuk tiap jenis pada tanggal yang sama.
 - Admin dapat menambah/menghapus nama, menambahkan kolom bertipe teks, angka, tanggal, dropdown, atau centang, serta memilih apakah kolom tambahan wajib diisi.
+- Dashboard admin mendukung satu akun master dan user dengan izin yang dapat diatur master: melihat laporan, mengelola pengaturan absensi, dan mengoreksi absensi. User baru secara default mendapat ketiga izin tersebut. Hanya master dapat menambah/menghapus user, mengatur izinnya, dan mengganti password user. Master dapat mengganti password sendiri setelah memverifikasi password saat ini.
 - Riwayat pada bagian Aktivitas Terbaru tidak dimuat saat dashboard dibuka. Admin dapat memfilter berdasarkan karyawan dan tanggal, lalu memintanya saat diperlukan; catatan ditampilkan bertahap sebanyak 25 per permintaan.
 - Admin dapat mengoreksi jenis, shift, waktu/tanggal, dan keterangan catatan dari riwayat. Jika shift dikoreksi, semua catatan karyawan pada tanggal asal diselaraskan ke shift yang dipilih; benturan dengan shift di tanggal tujuan ditolak. Waktu pada formulir koreksi memakai zona waktu perangkat admin; tanggal rekap tetap dihitung memakai `APP_TIME_ZONE`. Alasan koreksi wajib diisi; sistem memeriksa benturan absensi dan jadwal, lalu menyimpan nilai sebelum/sesudah (termasuk snapshot shift), alasan, waktu, dan username admin pada log audit.
 - Admin dapat mengubah nama dan jam kategori, serta menambah kategori shift baru. Kategori yang sudah digunakan pada riwayat absensi tidak dapat dihapus; kategori yang belum pernah dipakai dapat dihapus. Database baru memuat kategori awal Karyawan Shift Pagi (07.00–17.00), Karyawan Shift Siang (14.00–22.00), Admin 1 (07.00–17.00), Admin 2 (09.00–18.00), dan Koordinator (11.00–19.30). Karyawan memilih kategori yang sesuai dengan rolling shift mereka ketika mengisi formulir.

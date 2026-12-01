@@ -265,16 +265,48 @@ grant execute on function public.correct_attendance(bigint, text, timestamptz, d
   to service_role;
 grant select on public.attendance_correction_audit to service_role;
 
-create table if not exists public.admins (
-  id smallint primary key check (id = 1),
+create table if not exists public.admin_users (
+  id uuid primary key default gen_random_uuid(),
   username text not null,
   salt text not null,
   password_hash text not null,
-  password_scheme text not null default 'scrypt' check (password_scheme in ('scrypt', 'pbkdf2'))
+  password_scheme text not null default 'scrypt' check (password_scheme in ('scrypt', 'pbkdf2')),
+  role text not null default 'user' check (role in ('master', 'user')),
+  permissions_json jsonb not null default '["view_reports", "manage_settings", "correct_attendance"]'::jsonb
+    check (jsonb_typeof(permissions_json) = 'array'),
+  created_at timestamptz not null default now()
 );
 
-create unique index if not exists admins_username_case_insensitive
-  on public.admins (lower(username));
+create unique index if not exists admin_users_username_case_insensitive
+  on public.admin_users (lower(username));
+
+create unique index if not exists admin_users_single_master
+  on public.admin_users (role) where role = 'master';
+
+create or replace function public.get_admin_user_by_username(p_username text)
+returns table (
+  id uuid,
+  username text,
+  salt text,
+  password_hash text,
+  password_scheme text,
+  role text,
+  permissions_json jsonb,
+  created_at timestamptz
+)
+language sql
+security definer
+set search_path = ''
+as $$
+  select admin.id, admin.username, admin.salt, admin.password_hash,
+    admin.password_scheme, admin.role, admin.permissions_json, admin.created_at
+  from public.admin_users as admin
+  where lower(admin.username) = lower(p_username)
+  limit 1
+$$;
+
+revoke all on function public.get_admin_user_by_username(text) from public, anon, authenticated;
+grant execute on function public.get_admin_user_by_username(text) to service_role;
 
 create table if not exists public.attendance_rules (
   id smallint primary key check (id = 1),
@@ -332,7 +364,7 @@ alter table public.people enable row level security;
 alter table public.custom_fields enable row level security;
 alter table public.attendance enable row level security;
 alter table public.attendance_schedules enable row level security;
-alter table public.admins enable row level security;
+alter table public.admin_users enable row level security;
 alter table public.attendance_rules enable row level security;
 alter table public.admin_auth_attempts enable row level security;
 alter table public.attendance_correction_audit enable row level security;

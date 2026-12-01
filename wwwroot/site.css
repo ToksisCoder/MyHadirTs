@@ -113,6 +113,10 @@ input:focus, select:focus, textarea:focus { border-color: #80a791; box-shadow: 0
 .stacked-form { margin-top: 24px; }
 .stacked-form .field-label { margin-top: 14px; }
 .stacked-form .button { width: 100%; margin-top: 22px; justify-content: space-between; }
+.password-input-wrap { position: relative; }
+.password-input-wrap input { padding-right: 88px !important; }
+.password-toggle { position: absolute; top: 50%; right: 9px; transform: translateY(-50%); padding: 5px 7px; border: 0; border-radius: 6px; color: var(--green-dark); background: #f0f5f0; font-size: 10px; }
+.password-toggle:hover { background: #e4eee5; }
 .form-hint { margin: 8px 0 0; color: #8a958d; font-size: 10px; line-height: 1.6; }
 .auth-error { min-height: 17px; margin-top: 9px; color: #a14a39; font-size: 11px; }
 .admin-heading { align-items: center; margin-bottom: 29px; }
@@ -248,6 +252,26 @@ td strong { color: var(--ink); font-size: 11px; font-weight: 600; }
 .field-builder .field-label { margin-top: 11px; font-size: 10px; }
 .field-builder .button { margin-top: 15px; justify-self: start; }
 .field-list { margin-top: 18px; }
+.admin-users-card { grid-column: 1 / -1; }
+.admin-user-create-form { display: grid; max-width: 560px; }
+.admin-user-create-form .field-label { margin-top: 12px; font-size: 10px; }
+.admin-user-create-form > .button { margin-top: 14px; justify-self: start; }
+.permission-options { display: grid; gap: 9px; margin: 14px 0 0; padding: 13px; border: 1px solid #e8ece7; border-radius: 9px; }
+.permission-options legend { padding: 0 5px; color: #7d8981; font-size: 10px; font-weight: 600; }
+.permission-options label { display: flex; align-items: flex-start; gap: 8px; color: #5b695f; font-size: 10px; line-height: 1.5; }
+.permission-options input { width: 15px; height: 15px; flex: 0 0 auto; margin: 0; accent-color: var(--green); }
+.admin-user-list { margin-top: 22px; border-top: 1px solid #eef1ed; }
+.admin-user-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 1fr); gap: 13px 22px; padding: 18px 0; border-bottom: 1px solid #eef1ed; }
+.admin-user-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.admin-user-heading strong { color: #44534a; font-size: 12px; overflow-wrap: anywhere; }
+.admin-role-badge { padding: 4px 7px; border-radius: 6px; color: #456b55; background: #edf4ed; font-size: 9px; font-weight: 600; }
+.admin-user-row > .form-hint { grid-column: 1 / -1; margin: -5px 0 0; }
+.admin-user-row form { display: grid; align-content: start; gap: 9px; }
+.admin-user-row form .permission-options { margin-top: 0; }
+.admin-user-row form .field-label { margin: 0; font-size: 10px; }
+.admin-user-row form input:not([type="checkbox"]) { height: 38px; }
+.admin-user-row form .button { justify-self: start; min-height: 36px; }
+.user-delete-button { color: #9d4737; }
 .password-card { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
 .password-card h2 { margin: 8px 0 0; font-size: 16px; }
 .password-card .settings-description { margin-bottom: 0; }
@@ -277,6 +301,9 @@ td strong { color: var(--ink); font-size: 11px; font-weight: 600; }
   .employee-add-form { grid-template-columns: 1fr; }
   .employee-manage-row { flex-wrap: wrap; padding: 8px 0; }
   .password-card { grid-column: auto; grid-template-columns: 1fr; gap: 0; }
+  .admin-users-card { grid-column: auto; }
+  .admin-user-row { grid-template-columns: 1fr; gap: 12px; }
+  .admin-user-row > .form-hint { grid-column: auto; }
   .site-footer { padding: 0 20px; }
 }
 
