@@ -551,6 +551,139 @@ async function monthlyAttendanceSummary(month) {
   };
 }
 
+async function employeeAttendanceCalendar(employeeName, month) {
+  const database = getSupabase();
+  const person = unwrap(await database.from("people")
+    .select("name,created_local_date")
+    .eq("name", employeeName)
+    .maybeSingle());
+  if (!person) return null;
+
+  const today = localDate();
+  const now = zonedParts();
+  const nowMinutes = Number(now.hour) * 60 + Number(now.minute);
+  const [year, monthNumber] = month.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  const monthStart = `${month}-01`;
+  const monthEnd = `${month}-${String(lastDay).padStart(2, "0")}`;
+  const queryEnd = monthEnd < today ? monthEnd : today;
+  const [records, rules, schedules] = await Promise.all([
+    monthStart <= today
+      ? fetchAllRows(() => database.from("attendance")
+        .select("id,attendance_type,created_at,created_local_date,note,photo_path,schedule_label,schedule_start_time,schedule_end_time")
+        .eq("person_name", person.name)
+        .gte("created_local_date", monthStart)
+        .lte("created_local_date", queryEnd)
+        .order("created_local_date")
+        .order("created_at"))
+      : Promise.resolve([]),
+    getAttendanceRules(),
+    getAttendanceSchedules()
+  ]);
+  const recordsByDate = new Map();
+  for (const record of records) {
+    if (!recordsByDate.has(record.created_local_date)) recordsByDate.set(record.created_local_date, []);
+    recordsByDate.get(record.created_local_date).push(record);
+  }
+  const latestShiftEnd = Math.max(0, ...schedules.map(schedule => timeToMinutes(schedule.endTime)));
+  const todayEvaluated = schedules.length > 0 && nowMinutes >= latestShiftEnd;
+  const days = [];
+  const summary = { present: 0, late: 0, early: 0, absent: 0, overtime: 0, incomplete: 0 };
+
+  for (let dayNumber = 1; dayNumber <= lastDay; dayNumber += 1) {
+    const date = `${month}-${String(dayNumber).padStart(2, "0")}`;
+    const dayRecords = recordsByDate.get(date) ?? [];
+    const arrival = dayRecords.find(record => record.attendance_type === "datang");
+    const departure = dayRecords.find(record => record.attendance_type === "pulang");
+    const day = {
+      date,
+      day: dayNumber,
+      status: "future",
+      label: "Belum berlangsung",
+      color: "neutral",
+      overtime: false,
+      incomplete: false,
+      records: dayRecords.map(record => ({
+        id: record.id,
+        type: record.attendance_type,
+        createdAt: record.created_at,
+        note: record.note,
+        hasPhoto: Boolean(record.photo_path),
+        scheduleLabel: record.schedule_label,
+        scheduleStartTime: record.schedule_start_time,
+        scheduleEndTime: record.schedule_end_time
+      }))
+    };
+
+    if (date < person.created_local_date) {
+      day.status = "not-employed";
+      day.label = "Belum terdaftar";
+    } else if (date > today) {
+      day.status = "future";
+    } else if (date === today && dayRecords.length === 0 && !todayEvaluated) {
+      day.status = "pending";
+      day.label = "Hari berjalan";
+    } else if (!dayRecords.length) {
+      day.status = "absent";
+      day.label = "Tidak masuk/libur";
+      day.color = "absent";
+      summary.absent += 1;
+    } else if (!arrival) {
+      day.status = "incomplete";
+      day.label = "Absensi belum lengkap";
+      day.color = "incomplete";
+      day.incomplete = true;
+      summary.incomplete += 1;
+    } else {
+      const minutesFromStart = attendanceMinutes(arrival.created_at) - timeToMinutes(arrival.schedule_start_time);
+      if (!departure) {
+        day.incomplete = true;
+        summary.incomplete += 1;
+      }
+      if (minutesFromStart > rules.lateLimitMinutes) {
+        day.status = "absent";
+        day.label = "Tidak masuk (melewati batas terlambat)";
+        day.color = "absent";
+        summary.absent += 1;
+      } else {
+        summary.present += 1;
+        if (minutesFromStart > rules.toleranceMinutes) {
+          day.status = "late";
+          day.label = "Terlambat";
+          day.color = "late";
+          summary.late += 1;
+        } else if (minutesFromStart < -rules.earlyLimitMinutes) {
+          day.status = "early";
+          day.label = "Nilai plus";
+          day.color = "early";
+          summary.early += 1;
+        } else {
+          day.status = "ontime";
+          day.label = "Hadir";
+          day.color = "ontime";
+        }
+      }
+    }
+
+    if (departure && attendanceMinutes(departure.created_at) >
+        timeToMinutes(departure.schedule_end_time) + rules.lateDepartureLimitMinutes) {
+      day.overtime = true;
+      summary.overtime += 1;
+    }
+    days.push(day);
+  }
+
+  return {
+    employee: person.name,
+    month,
+    today,
+    todayEvaluated,
+    overtimeThresholdMinutes: rules.lateDepartureLimitMinutes,
+    summary,
+    days
+  };
+}
+
 app.disable("x-powered-by");
 app.set("trust proxy", process.env.TRUST_PROXY === "true" ? 1 : false);
 app.use((request, response, next) => {
@@ -1002,6 +1135,21 @@ admin.get("/summary", requirePermission("view_reports"), async (request, respons
   }
   if (month > currentMonth) return sendError(response, 400, "Rekap untuk bulan mendatang belum tersedia.");
   return response.json(await monthlyAttendanceSummary(month));
+});
+
+admin.get("/calendar", requireAnyPermission("view_reports", "correct_attendance"), async (request, response) => {
+  const employeeName = request.query.employeeName;
+  const month = request.query.month;
+  const currentMonth = localDate().slice(0, 7);
+  if (typeof employeeName !== "string" || !employeeName.trim() || employeeName.length > 80) {
+    return sendError(response, 400, "Pilih karyawan yang valid.");
+  }
+  if (typeof month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month > currentMonth) {
+    return sendError(response, 400, "Pilih bulan yang valid dan tidak mendatang.");
+  }
+  const calendar = await employeeAttendanceCalendar(employeeName.trim(), month);
+  if (!calendar) return sendError(response, 404, "Karyawan tidak ditemukan.");
+  return response.json(calendar);
 });
 
 admin.post("/rules", requirePermission("manage_settings"), async (request, response) => {

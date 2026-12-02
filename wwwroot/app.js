@@ -14,6 +14,8 @@ let photoPreviewUrl = null;
 let adminData = null;
 let toastTimer;
 let monthlyReportSequence = 0;
+let calendarRequestSequence = 0;
+let employeeCalendar = null;
 let recordsOffset = 0;
 let recordsLoaded = false;
 let recordsHasMore = false;
@@ -257,6 +259,8 @@ function renderCorrectionHistory(corrections) {
 
 function renderDashboard(data) {
   recordsRequestSequence += 1;
+  calendarRequestSequence += 1;
+  employeeCalendar = null;
   recordsOffset = 0;
   recordsLoaded = false;
   recordsHasMore = false;
@@ -325,8 +329,46 @@ function renderDashboard(data) {
     </div>
     <div class="admin-tabs" role="tablist">
       ${canOpenAnalysis ? '<button class="admin-tab active" data-admin-tab="analysis" type="button">Analisis &amp; riwayat</button>' : ""}
+      ${canOpenAnalysis ? '<button class="admin-tab" data-admin-tab="calendar" type="button">Kalender karyawan</button>' : ""}
       ${canManageSettings ? `<button class="admin-tab${canOpenAnalysis ? "" : " active"}" data-admin-tab="settings" type="button">Pengaturan formulir</button>` : ""}
     </div>
+    ${canOpenAnalysis ? `<section id="calendar-panel" class="admin-panel hidden">
+      <section class="panel-card attendance-calendar-card">
+        <div class="panel-title calendar-heading">
+          <div><span class="step-label">KALENDER PER KARYAWAN</span><h2>Kalender absensi</h2></div>
+        </div>
+        <p class="settings-description">Pilih karyawan dan bulan untuk melihat status harian. Tanggal tanpa catatan pada hari yang sudah berlalu dihitung tidak masuk/libur. Pengurangan jatah libur tetap dilakukan manual saat rekap.</p>
+        <form id="attendance-calendar-form" class="calendar-filters">
+          <label class="records-filter-label" for="calendar-person">
+            Nama karyawan
+            <select id="calendar-person" name="employeeName" required>
+            <option value="">${data.people.length ? "Pilih karyawan" : "Belum ada karyawan"}</option>
+              ${data.people.map(person => `<option value="${escapeHtml(person.name)}">${escapeHtml(person.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="records-filter-label" for="calendar-month">
+            Bulan
+            <input id="calendar-month" name="month" type="month" value="${currentMonth}" max="${currentMonth}" required>
+          </label>
+          <button class="button button-secondary" type="submit">Tampilkan kalender</button>
+        </form>
+        <div class="calendar-legend" aria-label="Legenda status kalender absensi">
+          <span class="records-legend-title">Indikator:</span>
+          <span class="records-legend-item"><i class="calendar-legend-swatch calendar-legend--ontime"></i>Hadir</span>
+          <span class="records-legend-item"><i class="calendar-legend-swatch calendar-legend--early"></i>Nilai plus</span>
+          <span class="records-legend-item"><i class="calendar-legend-swatch calendar-legend--late"></i>Terlambat</span>
+          <span class="records-legend-item"><i class="calendar-legend-swatch calendar-legend--absent"></i>Tidak masuk/libur</span>
+          <span class="records-legend-item"><i class="calendar-legend-swatch calendar-legend--overtime"></i>Potensi lembur</span>
+          <span class="records-legend-item"><i class="calendar-legend-swatch calendar-legend--incomplete"></i>Absensi belum lengkap</span>
+          <span class="records-legend-item"><i class="calendar-legend-swatch calendar-legend--neutral"></i>Belum dinilai</span>
+        </div>
+        <div id="calendar-summary" class="calendar-summary" aria-live="polite"></div>
+        <div id="attendance-calendar" class="attendance-calendar" aria-live="polite">
+          <p class="empty-cell calendar-placeholder">Pilih karyawan dan bulan, lalu tampilkan kalender.</p>
+        </div>
+        <section id="calendar-day-detail" class="calendar-day-detail hidden" aria-live="polite"></section>
+      </section>
+    </section>` : ""}
     <section id="analysis-panel" class="admin-panel">
       ${canViewReports ? `<div class="stats-grid">
         <article class="stat-card"><span>Total absensi</span><strong>${data.stats.total.toLocaleString("id-ID")}</strong><small>Semua waktu</small></article>
@@ -507,6 +549,105 @@ function formatMonth(value) {
   return new Date(year, month - 1, 1).toLocaleDateString("id-ID", { month: "long", year: "numeric" });
 }
 
+function renderEmployeeCalendar(data) {
+  const [year, month] = data.month.split("-").map(Number);
+  const firstDayOffset = (new Date(year, month - 1, 1).getDay() + 6) % 7;
+  const weekdays = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+  const leadingCells = Array.from({ length: firstDayOffset }, () =>
+    '<span class="calendar-empty" aria-hidden="true"></span>'
+  ).join("");
+  const dayCells = data.days.map(day => {
+    const disabled = ["future", "pending", "not-employed"].includes(day.status);
+    const indicators = [
+      day.overtime ? '<span class="calendar-day-indicator calendar-day-indicator--overtime">Potensi lembur</span>' : "",
+      day.incomplete ? '<span class="calendar-day-indicator calendar-day-indicator--incomplete">Belum lengkap</span>' : ""
+    ].join("");
+    const ariaLabel = `${day.date}: ${day.label}${day.overtime ? ", potensi lembur" : ""}${day.incomplete ? ", absensi belum lengkap" : ""}`;
+    return `<button class="calendar-day calendar-day--${escapeHtml(day.color)}${disabled ? " calendar-day--disabled" : ""}" type="button" role="gridcell" data-calendar-date="${day.date}" aria-label="${escapeHtml(ariaLabel)}"${disabled ? " disabled" : ""}>
+      <span class="calendar-day-number">${day.day}</span>
+      <span class="calendar-day-status">${escapeHtml(day.label)}</span>
+      ${indicators}
+    </button>`;
+  }).join("");
+  const summary = data.summary;
+  $("#calendar-summary").innerHTML = `
+    <span class="calendar-summary-title">${escapeHtml(data.employee)} · ${escapeHtml(formatMonth(data.month))}</span>
+    <span class="calendar-summary-item calendar-summary--present">Hadir <strong>${summary.present}</strong></span>
+    <span class="calendar-summary-item calendar-summary--late">Terlambat <strong>${summary.late}</strong></span>
+    <span class="calendar-summary-item calendar-summary--early">Nilai plus <strong>${summary.early}</strong></span>
+    <span class="calendar-summary-item calendar-summary--absent">Tidak masuk/libur <strong>${summary.absent}</strong></span>
+    <span class="calendar-summary-item calendar-summary--overtime">Potensi lembur <strong>${summary.overtime}</strong></span>
+    <span class="calendar-summary-item calendar-summary--incomplete">Belum lengkap <strong>${summary.incomplete}</strong></span>`;
+  $("#attendance-calendar").innerHTML = `
+    <div class="calendar-month-heading">${escapeHtml(formatMonth(data.month))}</div>
+    <div class="calendar-grid" role="grid" aria-label="Kalender absensi ${escapeHtml(data.employee)} bulan ${escapeHtml(formatMonth(data.month))}">
+      ${weekdays.map(day => `<span class="calendar-weekday" role="columnheader">${day}</span>`).join("")}
+      ${leadingCells}${dayCells}
+    </div>`;
+  $("#calendar-day-detail").classList.add("hidden");
+}
+
+function renderCalendarDayDetail(day) {
+  const detail = $("#calendar-day-detail");
+  const dateLabel = new Date(`${day.date}T12:00:00`).toLocaleDateString("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric"
+  });
+  const records = day.records.length
+    ? `<div class="calendar-record-list">${day.records.map(record => `
+        <article class="calendar-record">
+          <strong>${record.type === "datang" ? "Datang" : "Pulang"} · ${escapeHtml(formatTime(record.createdAt))}</strong>
+          <span>${escapeHtml(record.scheduleLabel)} (${escapeHtml(record.scheduleStartTime)}–${escapeHtml(record.scheduleEndTime)})</span>
+          ${record.note ? `<p>${escapeHtml(record.note)}</p>` : ""}
+          ${record.hasPhoto ? `<a class="photo-link" href="/api/admin/attendance/${encodeURIComponent(record.id)}/photo" target="_blank" rel="noopener">Lihat foto ↗</a>` : ""}
+        </article>`).join("")}</div>`
+    : '<p class="form-hint">Tidak ada catatan absensi pada tanggal ini.</p>';
+  const overtimeNote = day.overtime
+    ? `<p class="calendar-detail-note">Jam Pulang melewati jadwal lebih dari ${employeeCalendar.overtimeThresholdMinutes} menit. Ini indikator potensi lembur, bukan persetujuan lembur.</p>`
+    : "";
+  const incompleteNote = day.incomplete
+    ? '<p class="calendar-detail-note">Catatan Datang atau Pulang belum lengkap.</p>'
+    : "";
+  detail.innerHTML = `
+    <div class="calendar-detail-heading">
+      <div><span class="step-label">DETAIL TANGGAL</span><h3>${escapeHtml(dateLabel)}</h3></div>
+      <button class="button button-quiet" data-close-calendar-detail type="button">Tutup</button>
+    </div>
+    <span class="calendar-detail-status calendar-day--${escapeHtml(day.color)}">${escapeHtml(day.label)}</span>
+    ${overtimeNote}${incompleteNote}${records}`;
+  detail.classList.remove("hidden");
+  detail.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+async function loadEmployeeCalendar() {
+  const form = $("#attendance-calendar-form");
+  const employeeName = form.elements.employeeName.value;
+  const month = form.elements.month.value;
+  const content = $("#attendance-calendar");
+  const button = $('button[type="submit"]', form);
+  const requestSequence = ++calendarRequestSequence;
+  employeeCalendar = null;
+  $("#calendar-summary").textContent = "";
+  $("#calendar-day-detail").classList.add("hidden");
+  content.innerHTML = '<p class="empty-cell calendar-placeholder">Memuat kalender absensi…</p>';
+  button.disabled = true;
+  try {
+    const params = new URLSearchParams({ employeeName, month });
+    const result = await api(`/api/admin/calendar?${params}`);
+    if (requestSequence !== calendarRequestSequence) return;
+    employeeCalendar = result;
+    renderEmployeeCalendar(result);
+  } catch (error) {
+    if (requestSequence !== calendarRequestSequence) return;
+    content.innerHTML = `<p class="empty-cell calendar-placeholder">${escapeHtml(error.message)}</p>`;
+    showToast(error.message, true);
+  } finally {
+    if (requestSequence === calendarRequestSequence) button.disabled = false;
+  }
+}
+
 async function loadMonthlyReport(month) {
   const sequence = ++monthlyReportSequence;
   const content = $("#monthly-report-content");
@@ -613,13 +754,17 @@ function setAdminTab(tab) {
   const canViewReports = permissions.includes("view_reports");
   const canCorrectAttendance = permissions.includes("correct_attendance");
   const canManageSettings = adminData.currentUser.role === "master" || permissions.includes("manage_settings");
-  const selectedTab = tab === "analysis" && (canViewReports || canCorrectAttendance)
+  const canOpenAnalysis = canViewReports || canCorrectAttendance;
+  const selectedTab = tab === "calendar" && canOpenAnalysis
+    ? "calendar"
+    : tab === "analysis" && canOpenAnalysis
     ? "analysis"
     : tab === "settings" && canManageSettings
       ? "settings"
-      : canViewReports || canCorrectAttendance ? "analysis" : "settings";
+      : canOpenAnalysis ? "analysis" : "settings";
   document.querySelectorAll("#admin-dashboard .admin-tab").forEach(button => button.classList.toggle("active", button.dataset.adminTab === selectedTab));
   $("#analysis-panel")?.classList.toggle("hidden", selectedTab !== "analysis");
+  $("#calendar-panel")?.classList.toggle("hidden", selectedTab !== "calendar");
   $("#settings-panel")?.classList.toggle("hidden", selectedTab !== "settings");
 }
 
@@ -855,6 +1000,16 @@ document.addEventListener("click", async event => {
     await loadAttendanceRecords();
     return;
   }
+  const calendarDay = event.target.closest("[data-calendar-date]");
+  if (calendarDay && employeeCalendar) {
+    const day = employeeCalendar.days.find(candidate => candidate.date === calendarDay.dataset.calendarDate);
+    if (day) renderCalendarDayDetail(day);
+    return;
+  }
+  if (event.target.closest("[data-close-calendar-detail]")) {
+    $("#calendar-day-detail").classList.add("hidden");
+    return;
+  }
   if (event.target.closest("[data-close-correction]")) {
     $("#correction-panel").classList.add("hidden");
     return;
@@ -918,7 +1073,10 @@ document.addEventListener("click", async event => {
 
 document.addEventListener("submit", async event => {
   const form = event.target;
-  if (form.id === "add-admin-user-form") {
+  if (form.id === "attendance-calendar-form") {
+    event.preventDefault();
+    await loadEmployeeCalendar();
+  } else if (form.id === "add-admin-user-form") {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form));
     data.permissions = [...form.querySelectorAll('input[name="permissions"]:checked')].map(input => input.value);
