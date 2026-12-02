@@ -585,7 +585,7 @@ async function employeeAttendanceCalendar(employeeName, month) {
     if (!recordsByDate.has(record.created_local_date)) recordsByDate.set(record.created_local_date, []);
     recordsByDate.get(record.created_local_date).push(record);
   }
-  const latestShiftEnd = Math.max(0, ...schedules.map(schedule => timeToMinutes(schedule.endTime)));
+  const latestShiftEnd = Math.max(0, ...schedules.map(schedule => timeToMinutes(schedule.end_time)));
   const todayEvaluated = schedules.length > 0 && nowMinutes >= latestShiftEnd;
   const days = [];
   const summary = { present: 0, late: 0, early: 0, absent: 0, overtime: 0, incomplete: 0 };
