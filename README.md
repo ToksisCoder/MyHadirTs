@@ -55,6 +55,7 @@ Ketujuh migrasi aman dijalankan ulang.
 
 ## Fitur dan aturan
 
+- Tampilan mendukung tema terang, gelap, dan mengikuti preferensi perangkat. Pilihan disimpan di browser; indikator pemuatan muncul saat formulir, data, dan aksi admin diproses.
 - Foto wajib diambil langsung dari kamera melalui browser; pemilihan berkas galeri tidak tersedia pada formulir. Peserta dapat memilih kamera depan atau belakang jika perangkat mendukungnya. Pratinjau dan foto hasil kamera depan dicerminkan seperti tampilan cermin; kamera belakang tidak dicerminkan. Browser meminta izin kamera dan situs harus dibuka melalui HTTPS (localhost diperbolehkan untuk pengembangan). Batas foto 3,5 MiB agar formulir tetap di bawah batas payload Netlify Functions. Akses kamera membantu mencegah pemilihan foto lama, tetapi tidak membuktikan lokasi pengambilan atau mencegah pemalsuan kamera/perangkat.
 - Setiap absensi wajib memilih shift aktif dan jenis **Datang** atau **Pulang**. Shift yang dipilih pada absensi pertama hari itu dikunci; absensi berikutnya pada tanggal yang sama harus menggunakan shift tersebut. Pada tanggal berikutnya, karyawan bebas memilih shift yang sedang dijalani. Setiap karyawan hanya dapat mengirim satu absensi untuk tiap jenis pada tanggal yang sama.
 - Admin dapat menambah/menghapus nama, menambahkan kolom bertipe teks, angka, tanggal, dropdown, atau centang, serta memilih apakah kolom tambahan wajib diisi.

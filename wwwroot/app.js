@@ -22,6 +22,44 @@ let recordsHasMore = false;
 let recordsLoading = false;
 let recordsRequestSequence = 0;
 let correctionHistorySequence = 0;
+let themePreference = document.documentElement.dataset.themePreference || "system";
+const systemColorScheme = window.matchMedia("(prefers-color-scheme: dark)");
+
+function applyThemePreference(preference) {
+  const isDark = preference === "dark" ||
+    preference === "system" && systemColorScheme.matches;
+  document.documentElement.dataset.themePreference = preference;
+  document.documentElement.dataset.theme = isDark ? "dark" : "light";
+  const themeColor = $('meta[name="theme-color"]');
+  if (themeColor) themeColor.content = isDark ? "#111814" : "#f5f7f4";
+
+  const themeToggle = $("#theme-toggle");
+  const labels = { system: "Ikuti perangkat", light: "Terang", dark: "Gelap" };
+  themeToggle.textContent = preference === "system" ? "◐" : preference === "dark" ? "☀" : "☾";
+  themeToggle.title = `Tema: ${labels[preference]}. Klik untuk mengganti.`;
+  themeToggle.setAttribute("aria-label", themeToggle.title);
+}
+
+function beginButtonLoading(button, label) {
+  if (!button || button.dataset.loading === "true") return () => {};
+  const originalContent = button.innerHTML;
+  const wasDisabled = button.disabled;
+  button.dataset.loading = "true";
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.innerHTML = `<span class="loading-spinner" aria-hidden="true"></span><span>${label}</span>`;
+  return () => {
+    if (!button.isConnected) return;
+    button.innerHTML = originalContent;
+    button.disabled = wasDisabled;
+    button.removeAttribute("aria-busy");
+    delete button.dataset.loading;
+  };
+}
+
+function loadingMessage(message) {
+  return `<p class="loading-message" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>${escapeHtml(message)}</span></p>`;
+}
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -51,6 +89,29 @@ function showToast(message, isError = false) {
   toast.className = `toast${isError ? " toast-error" : ""}`;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.add("hidden"), 3600);
+}
+
+applyThemePreference(themePreference);
+
+$("#theme-toggle").addEventListener("click", () => {
+  const nextPreference = { system: "light", light: "dark", dark: "system" }[themePreference];
+  themePreference = nextPreference;
+  applyThemePreference(themePreference);
+  try {
+    localStorage.setItem("myhadir-theme", themePreference);
+  } catch (error) {
+    console.warn("Unable to save theme preference:", error);
+    showToast("Tema berubah, tetapi preferensi tidak dapat disimpan di browser.", true);
+  }
+});
+
+const updateSystemTheme = () => {
+  if (themePreference === "system") applyThemePreference("system");
+};
+if (typeof systemColorScheme.addEventListener === "function") {
+  systemColorScheme.addEventListener("change", updateSystemTheme);
+} else {
+  systemColorScheme.addListener(updateSystemTheme);
 }
 
 function setView(view) {
@@ -86,30 +147,38 @@ function renderCustomInput(field) {
 }
 
 async function loadForm() {
-  currentForm = await api("/api/form");
-  const select = $("#person-select");
-  select.innerHTML = `<option value="">Pilih namamu</option>${currentForm.people.map(person =>
-    `<option value="${escapeHtml(person.name)}">${escapeHtml(person.name)}</option>`
-  ).join("")}`;
-  const scheduleSelect = $("#schedule-select");
-  scheduleSelect.innerHTML = `<option value="">Pilih shift hari ini</option>${currentForm.schedules.map(schedule =>
-    `<option value="${escapeHtml(schedule.id)}">${escapeHtml(schedule.label)} (${escapeHtml(schedule.startTime)}–${escapeHtml(schedule.endTime)})</option>`
-  ).join("")}`;
-  $("#custom-fields").innerHTML = currentForm.fields.map(renderCustomInput).join("");
-  lockedScheduleId = null;
-  await updateAttendanceScheduleHint();
-  if (!currentForm.people.length) {
-    select.disabled = true;
-    select.innerHTML = `<option value="">Nama belum ditambahkan oleh admin</option>`;
-    if (!$(".inline-hint")) {
-      const hint = document.createElement("p");
-      hint.className = "inline-hint";
-      hint.innerHTML = 'Belum ada nama. Minta admin menambahkan nama lewat <button type="button" data-open-admin>panel admin</button>.';
-      select.closest(".select-wrap").after(hint);
+  const form = $("#attendance-form");
+  const stopButtonLoading = beginButtonLoading($(".submit-button", form), "Memuat formulir");
+  form.setAttribute("aria-busy", "true");
+  try {
+    currentForm = await api("/api/form");
+    const select = $("#person-select");
+    select.innerHTML = `<option value="">Pilih namamu</option>${currentForm.people.map(person =>
+      `<option value="${escapeHtml(person.name)}">${escapeHtml(person.name)}</option>`
+    ).join("")}`;
+    const scheduleSelect = $("#schedule-select");
+    scheduleSelect.innerHTML = `<option value="">Pilih shift hari ini</option>${currentForm.schedules.map(schedule =>
+      `<option value="${escapeHtml(schedule.id)}">${escapeHtml(schedule.label)} (${escapeHtml(schedule.startTime)}–${escapeHtml(schedule.endTime)})</option>`
+    ).join("")}`;
+    $("#custom-fields").innerHTML = currentForm.fields.map(renderCustomInput).join("");
+    lockedScheduleId = null;
+    await updateAttendanceScheduleHint();
+    if (!currentForm.people.length) {
+      select.disabled = true;
+      select.innerHTML = `<option value="">Nama belum ditambahkan oleh admin</option>`;
+      if (!$(".inline-hint")) {
+        const hint = document.createElement("p");
+        hint.className = "inline-hint";
+        hint.innerHTML = 'Belum ada nama. Minta admin menambahkan nama lewat <button type="button" data-open-admin>panel admin</button>.';
+        select.closest(".select-wrap").after(hint);
+      }
+    } else {
+      select.disabled = false;
+      $(".inline-hint")?.remove();
     }
-  } else {
-    select.disabled = false;
-    $(".inline-hint")?.remove();
+  } finally {
+    form.removeAttribute("aria-busy");
+    stopButtonLoading();
   }
 }
 
@@ -189,13 +258,20 @@ function renderAdminError(error) {
 
 async function openAdmin() {
   adminData = null;
+  const auth = $("#admin-auth");
   $("#admin-dashboard").classList.add("hidden");
-  $("#admin-auth").classList.remove("hidden");
+  auth.classList.remove("hidden");
+  auth.setAttribute("aria-busy", "true");
+  auth.innerHTML = `<section class="auth-card admin-loading-card">
+    <span class="step-label">AREA TERBATAS <span>ADMIN</span></span>
+    <h1>Memuat panel admin</h1>
+    ${loadingMessage("Memeriksa sesi dan memuat data…")}
+  </section>`;
   try {
     const data = await api("/api/admin/data");
     adminData = data;
     renderDashboard(data);
-    $("#admin-auth").classList.add("hidden");
+    auth.classList.add("hidden");
     $("#admin-dashboard").classList.remove("hidden");
   } catch (error) {
     if (error.status !== 401) {
@@ -210,6 +286,8 @@ async function openAdmin() {
       renderAdminError(statusError);
       showToast(statusError.message, true);
     }
+  } finally {
+    auth.removeAttribute("aria-busy");
   }
 }
 
@@ -631,7 +709,7 @@ async function loadEmployeeCalendar() {
   employeeCalendar = null;
   $("#calendar-summary").textContent = "";
   $("#calendar-day-detail").classList.add("hidden");
-  content.innerHTML = '<p class="empty-cell calendar-placeholder">Memuat kalender absensi…</p>';
+  content.innerHTML = loadingMessage("Memuat kalender absensi…");
   button.disabled = true;
   try {
     const params = new URLSearchParams({ employeeName, month });
@@ -652,7 +730,7 @@ async function loadMonthlyReport(month) {
   const sequence = ++monthlyReportSequence;
   const content = $("#monthly-report-content");
   if (!content) return;
-  content.innerHTML = '<p class="empty-cell">Memuat rekap bulanan…</p>';
+  content.innerHTML = loadingMessage("Memuat rekap bulanan…");
   try {
     const report = await api(`/api/admin/summary?month=${encodeURIComponent(month)}`);
     if (sequence !== monthlyReportSequence || !$("#monthly-report-content")) return;
@@ -684,8 +762,7 @@ async function loadAttendanceRecords() {
   const tableBody = $("#records-table-body");
   const requestSequence = recordsRequestSequence;
   recordsLoading = true;
-  button.disabled = true;
-  button.textContent = "Memuat…";
+  const stopButtonLoading = beginButtonLoading(button, "Memuat riwayat");
   feedback.textContent = "Memuat 25 catatan riwayat…";
   try {
     const params = new URLSearchParams({ offset: String(recordsOffset) });
@@ -714,9 +791,9 @@ async function loadAttendanceRecords() {
     feedback.textContent = `Riwayat gagal dimuat: ${error.message}`;
     showToast(error.message, true);
   } finally {
+    stopButtonLoading();
     if (requestSequence !== recordsRequestSequence) return;
     recordsLoading = false;
-    button.disabled = false;
     button.textContent = recordsHasMore ? "Muat 25 berikutnya" : recordsLoaded ? "Riwayat selesai" : "Coba lagi";
     button.disabled = recordsLoaded && !recordsHasMore;
   }
@@ -801,7 +878,8 @@ $("#attendance-form").addEventListener("submit", async event => {
   body.append("note", $("#attendance-note").value);
   body.append("values", JSON.stringify(values));
   body.append("photo", capturedPhoto);
-  submit.disabled = true;
+  const stopButtonLoading = beginButtonLoading(submit, "Mengirim absensi");
+  form.setAttribute("aria-busy", "true");
   feedback.className = "feedback hidden";
   try {
     const result = await api("/api/attendance", { method: "POST", body });
@@ -815,7 +893,8 @@ $("#attendance-form").addEventListener("submit", async event => {
     feedback.textContent = error.message;
     feedback.className = "feedback feedback-error";
   } finally {
-    submit.disabled = false;
+    form.removeAttribute("aria-busy");
+    stopButtonLoading();
   }
 });
 
@@ -847,7 +926,7 @@ $("#camera-start").addEventListener("click", async () => {
     hint.textContent = "Browser tidak mendukung akses kamera. Buka situs melalui HTTPS di browser terbaru.";
     return;
   }
-  $("#camera-start").disabled = true;
+  const stopButtonLoading = beginButtonLoading($("#camera-start"), "Membuka kamera");
   hint.textContent = "Meminta izin kamera…";
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -880,7 +959,7 @@ $("#camera-start").addEventListener("click", async () => {
     $("#camera-start").classList.remove("hidden");
     hint.textContent = message;
   } finally {
-    $("#camera-start").disabled = false;
+    stopButtonLoading();
   }
 });
 
@@ -888,7 +967,7 @@ $("#camera-switch").addEventListener("click", async () => {
   const hint = $("#camera-hint");
   const previousFacingMode = cameraFacingMode;
   const nextFacingMode = previousFacingMode === "environment" ? "user" : "environment";
-  $("#camera-switch").disabled = true;
+  const stopButtonLoading = beginButtonLoading($("#camera-switch"), "Mengganti kamera");
   $("#camera-capture").disabled = true;
   hint.textContent = "Mengganti kamera…";
   stopCamera();
@@ -921,7 +1000,7 @@ $("#camera-switch").addEventListener("click", async () => {
     $("#camera-start").classList.remove("hidden");
     hint.textContent = message;
   } finally {
-    $("#camera-switch").disabled = false;
+    stopButtonLoading();
   }
 });
 
@@ -932,6 +1011,7 @@ $("#camera-capture").addEventListener("click", async () => {
     return;
   }
   const maxFileSize = 3.5 * 1024 * 1024;
+  const stopButtonLoading = beginButtonLoading($("#camera-capture"), "Memproses foto");
   let scale = Math.min(1, 1920 / Math.max(video.videoWidth, video.videoHeight));
   let blob;
   try {
@@ -962,6 +1042,9 @@ $("#camera-capture").addEventListener("click", async () => {
     $("#camera-hint").textContent = "Foto siap dikirim. Ambil ulang jika hasilnya belum sesuai.";
   } catch (error) {
     $("#camera-hint").textContent = error.message;
+  } finally {
+    stopButtonLoading();
+    if (!cameraStream) $("#camera-capture").disabled = true;
   }
 });
 
@@ -987,12 +1070,15 @@ document.addEventListener("click", async event => {
   const tab = event.target.closest("[data-admin-tab]");
   if (tab && adminData) return setAdminTab(tab.dataset.adminTab);
   if (event.target.closest("#logout-button")) {
+    const stopButtonLoading = beginButtonLoading($("#logout-button"), "Keluar…");
     try {
       await api("/api/admin/logout", { method: "POST", body: "{}" });
       showToast("Anda telah keluar dari panel admin.");
       await openAdmin();
     } catch (error) {
       showToast(error.message, true);
+    } finally {
+      stopButtonLoading();
     }
     return;
   }
@@ -1029,7 +1115,7 @@ document.addEventListener("click", async event => {
     form.elements.note.value = correctionButton.dataset.note;
     form.elements.reason.value = "";
     $("#correction-current").textContent = `Catatan saat ini untuk ${correctionButton.dataset.name}: ${correctionButton.dataset.type === "datang" ? "Datang" : "Pulang"} · ${formatDate(correctionButton.dataset.createdAt)} ${formatTime(correctionButton.dataset.createdAt)} · Shift ${correctionButton.dataset.scheduleLabel} (${correctionButton.dataset.scheduleStart}–${correctionButton.dataset.scheduleEnd}). Isi perubahan dan alasan koreksi.`;
-    $("#correction-history-content").innerHTML = '<p class="form-hint">Memuat riwayat…</p>';
+    $("#correction-history-content").innerHTML = loadingMessage("Memuat riwayat koreksi…");
     panel.classList.remove("hidden");
     panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
     const historySequence = ++correctionHistorySequence;
@@ -1059,6 +1145,7 @@ document.addEventListener("click", async event => {
       : button.dataset[isPerson ? "deletePerson" : isSchedule ? "deleteSchedule" : "deleteField"];
     const targetName = removeAdminUser ? "user ini" : isPerson ? "nama ini" : isSchedule ? "kategori jadwal ini" : "kolom ini";
     if (!window.confirm(`Hapus ${targetName} dari pengaturan?${isSchedule ? " Kategori yang sudah dipakai tidak dapat dihapus." : ""}${removeAdminUser ? " Sesi user akan berakhir." : ""}`)) return;
+    const stopButtonLoading = beginButtonLoading(button, "Menghapus…");
     try {
       const result = await api(`/api/admin/${resource}/${id}`, { method: "DELETE" });
       await refreshDashboard();
@@ -1066,6 +1153,8 @@ document.addEventListener("click", async event => {
       showToast(result.message || (isPerson ? "Nama berhasil dihapus." : "Kolom berhasil dihapus."));
     } catch (error) {
       showToast(error.message, true);
+    } finally {
+      stopButtonLoading();
     }
     return;
   }
@@ -1073,173 +1162,187 @@ document.addEventListener("click", async event => {
 
 document.addEventListener("submit", async event => {
   const form = event.target;
-  if (form.id === "attendance-calendar-form") {
-    event.preventDefault();
-    await loadEmployeeCalendar();
-  } else if (form.id === "add-admin-user-form") {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    data.permissions = [...form.querySelectorAll('input[name="permissions"]:checked')].map(input => input.value);
-    try {
-      const result = await api("/api/admin/users", { method: "POST", body: JSON.stringify(data) });
-      await refreshDashboard();
-      showToast(result.message);
-    } catch (error) {
-      showToast(error.message, true);
+  if (!(form instanceof HTMLFormElement) || form.id === "attendance-form") return;
+  const submitButton = $('button[type="submit"]', form);
+  const loadingLabel = form.id === "attendance-calendar-form"
+    ? "Memuat kalender"
+    : form.id === "admin-login-form" || form.id === "admin-setup-form"
+      ? "Memeriksa akun"
+      : "Menyimpan…";
+  const stopButtonLoading = beginButtonLoading(submitButton, loadingLabel);
+  form.setAttribute("aria-busy", "true");
+  try {
+    if (form.id === "attendance-calendar-form") {
+      event.preventDefault();
+      await loadEmployeeCalendar();
+    } else if (form.id === "add-admin-user-form") {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      data.permissions = [...form.querySelectorAll('input[name="permissions"]:checked')].map(input => input.value);
+      try {
+        const result = await api("/api/admin/users", { method: "POST", body: JSON.stringify(data) });
+        await refreshDashboard();
+        showToast(result.message);
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    } else if (form.matches(".user-permissions-form")) {
+      event.preventDefault();
+      const permissions = [...form.querySelectorAll('input[name="permissions"]:checked')].map(input => input.value);
+      try {
+        const result = await api(`/api/admin/users/${encodeURIComponent(form.dataset.userId)}`, {
+          method: "PUT",
+          body: JSON.stringify({ permissions })
+        });
+        await refreshDashboard();
+        showToast(result.message);
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    } else if (form.matches(".user-reset-password-form")) {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      try {
+        const result = await api(`/api/admin/users/${encodeURIComponent(form.dataset.userId)}/password`, {
+          method: "POST",
+          body: JSON.stringify(data)
+        });
+        form.reset();
+        showToast(result.message);
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    } else if (form.id === "correction-form") {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      const correctedAt = new Date(data.createdAt);
+      if (!Number.isFinite(correctedAt.getTime())) {
+        showToast("Tanggal dan waktu koreksi tidak valid.", true);
+        return;
+      }
+      const submitButton = $('button[type="submit"]', form);
+      submitButton.disabled = true;
+      try {
+        const result = await api(`/api/admin/records/${encodeURIComponent(data.attendanceId)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            attendanceType: data.attendanceType,
+            scheduleId: data.scheduleId,
+            createdAt: correctedAt.toISOString(),
+            note: data.note,
+            reason: data.reason
+          })
+        });
+        $("#correction-panel").classList.add("hidden");
+        showToast(result.message);
+        resetAttendanceRecords("Riwayat diperbarui setelah koreksi.");
+        await Promise.all([loadAttendanceRecords(), loadMonthlyReport($("#summary-month").value)]);
+      } catch (error) {
+        showToast(error.message, true);
+      } finally {
+        submitButton.disabled = false;
+      }
+    } else if (form.id === "admin-login-form" || form.id === "admin-setup-form") {
+      event.preventDefault();
+      const isSetup = form.id === "admin-setup-form";
+      const data = Object.fromEntries(new FormData(form));
+      const errorBox = $("#auth-error");
+      try {
+        await api(`/api/admin/${isSetup ? "setup" : "login"}`, {
+          method: "POST",
+          body: JSON.stringify({ username: data.username, password: data.password })
+        });
+        await openAdmin();
+      } catch (error) {
+        errorBox.textContent = error.message;
+      }
+    } else if (form.id === "add-person-form") {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      try {
+        await api("/api/admin/people", { method: "POST", body: JSON.stringify(data) });
+        await refreshDashboard();
+        await loadForm();
+        showToast("Nama berhasil ditambahkan.");
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    } else if (form.matches(".schedule-editor-form")) {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      try {
+        const result = await api(`/api/admin/schedules/${form.dataset.scheduleId}`, {
+          method: "PUT",
+          body: JSON.stringify(data)
+        });
+        await refreshDashboard();
+        await loadForm();
+        showToast(result.message);
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    } else if (form.id === "add-schedule-form") {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      try {
+        const result = await api("/api/admin/schedules", {
+          method: "POST",
+          body: JSON.stringify(data)
+        });
+        await refreshDashboard();
+        await loadForm();
+        showToast(result.message);
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    } else if (form.id === "add-field-form") {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      try {
+        await api("/api/admin/fields", {
+          method: "POST",
+          body: JSON.stringify({ ...data, required: $("#field-required", form).checked })
+        });
+        await refreshDashboard();
+        await loadForm();
+        showToast("Kolom berhasil ditambahkan.");
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    } else if (form.id === "change-password-form") {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      try {
+        const result = await api("/api/admin/password", { method: "POST", body: JSON.stringify(data) });
+        form.reset();
+        showToast(result.message);
+        await openAdmin();
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    } else if (form.id === "attendance-rules-form") {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      try {
+        const result = await api("/api/admin/rules", {
+          method: "POST",
+          body: JSON.stringify({
+            toleranceMinutes: Number(data.toleranceMinutes),
+            lateLimitMinutes: Number(data.lateLimitMinutes),
+            earlyLimitMinutes: Number(data.earlyLimitMinutes),
+            lateDepartureLimitMinutes: Number(data.lateDepartureLimitMinutes)
+          })
+        });
+        showToast(result.message);
+        await refreshDashboard();
+        await loadForm();
+      } catch (error) {
+        showToast(error.message, true);
+      }
     }
-  } else if (form.matches(".user-permissions-form")) {
-    event.preventDefault();
-    const permissions = [...form.querySelectorAll('input[name="permissions"]:checked')].map(input => input.value);
-    try {
-      const result = await api(`/api/admin/users/${encodeURIComponent(form.dataset.userId)}`, {
-        method: "PUT",
-        body: JSON.stringify({ permissions })
-      });
-      await refreshDashboard();
-      showToast(result.message);
-    } catch (error) {
-      showToast(error.message, true);
-    }
-  } else if (form.matches(".user-reset-password-form")) {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    try {
-      const result = await api(`/api/admin/users/${encodeURIComponent(form.dataset.userId)}/password`, {
-        method: "POST",
-        body: JSON.stringify(data)
-      });
-      form.reset();
-      showToast(result.message);
-    } catch (error) {
-      showToast(error.message, true);
-    }
-  } else if (form.id === "correction-form") {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    const correctedAt = new Date(data.createdAt);
-    if (!Number.isFinite(correctedAt.getTime())) {
-      showToast("Tanggal dan waktu koreksi tidak valid.", true);
-      return;
-    }
-    const submitButton = $('button[type="submit"]', form);
-    submitButton.disabled = true;
-    try {
-      const result = await api(`/api/admin/records/${encodeURIComponent(data.attendanceId)}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          attendanceType: data.attendanceType,
-          scheduleId: data.scheduleId,
-          createdAt: correctedAt.toISOString(),
-          note: data.note,
-          reason: data.reason
-        })
-      });
-      $("#correction-panel").classList.add("hidden");
-      showToast(result.message);
-      resetAttendanceRecords("Riwayat diperbarui setelah koreksi.");
-      await Promise.all([loadAttendanceRecords(), loadMonthlyReport($("#summary-month").value)]);
-    } catch (error) {
-      showToast(error.message, true);
-    } finally {
-      submitButton.disabled = false;
-    }
-  } else if (form.id === "admin-login-form" || form.id === "admin-setup-form") {
-    event.preventDefault();
-    const isSetup = form.id === "admin-setup-form";
-    const data = Object.fromEntries(new FormData(form));
-    const errorBox = $("#auth-error");
-    try {
-      await api(`/api/admin/${isSetup ? "setup" : "login"}`, {
-        method: "POST",
-        body: JSON.stringify({ username: data.username, password: data.password })
-      });
-      await openAdmin();
-    } catch (error) {
-      errorBox.textContent = error.message;
-    }
-  } else if (form.id === "add-person-form") {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    try {
-      await api("/api/admin/people", { method: "POST", body: JSON.stringify(data) });
-      await refreshDashboard();
-      await loadForm();
-      showToast("Nama berhasil ditambahkan.");
-    } catch (error) {
-      showToast(error.message, true);
-    }
-  } else if (form.matches(".schedule-editor-form")) {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    try {
-      const result = await api(`/api/admin/schedules/${form.dataset.scheduleId}`, {
-        method: "PUT",
-        body: JSON.stringify(data)
-      });
-      await refreshDashboard();
-      await loadForm();
-      showToast(result.message);
-    } catch (error) {
-      showToast(error.message, true);
-    }
-  } else if (form.id === "add-schedule-form") {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    try {
-      const result = await api("/api/admin/schedules", {
-        method: "POST",
-        body: JSON.stringify(data)
-      });
-      await refreshDashboard();
-      await loadForm();
-      showToast(result.message);
-    } catch (error) {
-      showToast(error.message, true);
-    }
-  } else if (form.id === "add-field-form") {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    try {
-      await api("/api/admin/fields", {
-        method: "POST",
-        body: JSON.stringify({ ...data, required: $("#field-required", form).checked })
-      });
-      await refreshDashboard();
-      await loadForm();
-      showToast("Kolom berhasil ditambahkan.");
-    } catch (error) {
-      showToast(error.message, true);
-    }
-  } else if (form.id === "change-password-form") {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    try {
-      const result = await api("/api/admin/password", { method: "POST", body: JSON.stringify(data) });
-      form.reset();
-      showToast(result.message);
-      await openAdmin();
-    } catch (error) {
-      showToast(error.message, true);
-    }
-  } else if (form.id === "attendance-rules-form") {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    try {
-      const result = await api("/api/admin/rules", {
-        method: "POST",
-        body: JSON.stringify({
-          toleranceMinutes: Number(data.toleranceMinutes),
-          lateLimitMinutes: Number(data.lateLimitMinutes),
-          earlyLimitMinutes: Number(data.earlyLimitMinutes),
-          lateDepartureLimitMinutes: Number(data.lateDepartureLimitMinutes)
-        })
-      });
-      showToast(result.message);
-      await refreshDashboard();
-      await loadForm();
-    } catch (error) {
-      showToast(error.message, true);
-    }
+  } finally {
+    form.removeAttribute("aria-busy");
+    stopButtonLoading();
   }
 });
 
